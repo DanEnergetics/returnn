@@ -4617,9 +4617,10 @@ class ConvLayer(_ConcatInputLayer):
     :param None|str activation: if set, will apply this function at the end
     """
     padding = padding.upper()
-    assert padding in ["SAME", "VALID"], "no other padding supported at the moment"
+    assert padding in ["SAME", "VALID", "CAUSAL"], "no other padding supported at the moment"
     assert "out_type" not in kwargs, "don't set out_type explicitly for this layer"
     assert len(filter_size) in (1, 2, 3), "only 1D conv, 2D conv or 3D conv supported"
+    assert (not padding == "CAUSAL") or len(filter_size) == 1
     super(ConvLayer, self).__init__(**kwargs)
     if isinstance(strides, int):
       strides = [strides] * len(filter_size)
@@ -4663,11 +4664,17 @@ class ConvLayer(_ConcatInputLayer):
     if input_data.is_batch_feature_major:
       assert self.output.is_batch_feature_major
       data_format = {1: "NCW", 2: "NCHW", 3: "NCDHW"}[len(filter_size)]
-    y = tf.nn.convolution(
-      input_data.placeholder, data_format=data_format,
-      filter=filters,
-      padding=padding, strides=strides, dilation_rate=dilation_rate)
-    # y shape is [batch] + dynamic_dims + [n_out].
+    if padding == "CAUSAL":
+      temp_layer= tf.keras.layers.Conv1D(
+        filters=n_out, kernel_size=filter_size,
+        strides=strides, padding=padding, dilation_rate=dilation_rate)
+      y = temp_layer.call(input_data.placeholder)
+    else:
+      y = tf.nn.convolution(
+        input_data.placeholder, data_format=data_format,
+        filter=filters,
+        padding=padding, strides=strides, dilation_rate=dilation_rate)
+      # y shape is [batch] + dynamic_dims + [n_out].
     if with_bias:
       with self.var_creation_scope():
         bias_initializer = get_initializer(
@@ -7465,7 +7472,8 @@ class ForcedAlignmentLayer(_ConcatInputLayer):
   """
   layer_class = "forced_align"
 
-  def __init__(self, align_target, topology, input_type, **kwargs):
+  def __init__(self, topology, input_type, align_target=None, 
+               sprint_opts=None, **kwargs):
     """
     :param LayerBase align_target:
     :param str topology: e.g. "ctc" or "rna" (RNA is CTC without label loop)
@@ -7474,11 +7482,10 @@ class ForcedAlignmentLayer(_ConcatInputLayer):
     from TFNativeOp import get_ctc_fsa_fast_bw, fast_viterbi
     super(ForcedAlignmentLayer, self).__init__(**kwargs)
     self.align_target = align_target
-    assert topology in ["ctc", "rna"], "%s no other topology implemented" % self
+    assert topology in ["ctc", "rna", "sprint"], "%s no other topology implemented" % self
     logits_data = self.input_data.copy_as_time_major()
     logits = logits_data.placeholder
     assert logits.get_shape().ndims == 3 and logits.get_shape().dims[-1].value == logits_data.dim
-    assert align_target.output.shape == (None,) and align_target.output.dim == logits_data.dim - 1
     if input_type == "log_prob":
       pass  # ok
     elif input_type == "prob":
@@ -7486,11 +7493,19 @@ class ForcedAlignmentLayer(_ConcatInputLayer):
     else:
       raise ValueError("%s: invalid input_type %r" % (self, input_type))
 
-    edges, weights, start_end_states = get_ctc_fsa_fast_bw(
-      targets=align_target.output.get_placeholder_as_batch_major(),
-      seq_lens=align_target.output.get_sequence_lengths(),
-      blank_idx=logits_data.dim - 1,
-      label_loop=topology == "ctc")
+    if topology in ["ctc", "rna"]:
+      assert align_target.output.shape == (None,) and align_target.output.dim == logits_data.dim - 1
+      edges, weights, start_end_states = get_ctc_fsa_fast_bw(
+        targets=align_target.output.get_placeholder_as_batch_major(),
+        seq_lens=align_target.output.get_sequence_lengths(),
+        blank_idx=logits_data.dim - 1,
+        label_loop=topology == "ctc")
+    elif topology == "sprint":
+      from TFSprint import get_sprint_automata_for_batch_op
+      seq_tags = self.network.get_seq_tags()
+      edges, weights, start_end_states = get_sprint_automata_for_batch_op(
+        sprint_opts=sprint_opts, tags=seq_tags)
+    
     alignment, scores = fast_viterbi(
       am_scores=logits, am_seq_len=logits_data.get_sequence_lengths(),
       edges=edges, weights=weights, start_end_states=start_end_states)
@@ -7534,7 +7549,8 @@ class ForcedAlignmentLayer(_ConcatInputLayer):
     :param get_layer:
     """
     super(ForcedAlignmentLayer, cls).transform_config_dict(d, network=network, get_layer=get_layer)
-    d["align_target"] = get_layer(d["align_target"])
+    if d['align_target'] != "sprint":
+      d["align_target"] = get_layer(d["align_target"])
 
   @classmethod
   def get_out_data_from_opts(cls, name, sources, **kwargs):

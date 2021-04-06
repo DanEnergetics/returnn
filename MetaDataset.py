@@ -847,8 +847,8 @@ class CombinedDataset(CachedDataset2):
     # This will only initialize datasets needed for features occurring in data_map
     self.datasets = {key: init_dataset(datasets[key]) for key in self.dataset_keys}
 
-    self._estimated_num_seqs = sum([self.datasets[k].estimated_num_seqs for k in sorted(self.datasets.keys())])
-    self.estimated_num_seq_per_subset = [self.datasets[k].estimated_num_seqs for k in sorted(self.datasets.keys())]
+    self._estimated_num_seqs = sum([max(self.datasets[k].estimated_num_seqs, 1) for k in sorted(self.datasets.keys())])
+    self.estimated_num_seq_per_subset = [max(self.datasets[k].estimated_num_seqs, 1) for k in sorted(self.datasets.keys())]
 
     if data_dims:
       data_dims = convert_data_dims(data_dims)

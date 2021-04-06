@@ -2570,16 +2570,19 @@ class CustomCheckpointLoader:
     self.params_prefix = params_prefix
     self.load_if_prefix = load_if_prefix
     self.saveable_params = []
+    
+    print("%s: Ignoring variable %s" % (self, ignore_params), file=log.v2)
     count = 0
     for param in saveable_params:
       param_name = self._get_param_name(param, assert_load_if_prefix_match=False)
+      print("%s: Variable %s" % (self, param_name), file=log.v2)
       if load_if_prefix and param_name is None:
         continue
       if param_name in ignore_params:
-        print("%s: Ignoring variable %s" % (self, param), file=log.v3)
+        print("%s: Ignoring variable %s" % (self, param), file=log.v2)
         continue
       if any([param_name.startswith(prefix) for prefix in ignore_params_prefixes]):
-        print("%s: Ignoring variable %s" % (self, param), file=log.v3)
+        print("%s: Ignoring variable %s" % (self, param), file=log.v2)
         continue
       count += 1
       custom_post_init = getattr(param, "custom_post_init", None)
