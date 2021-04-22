@@ -6323,9 +6323,17 @@ class CombineLayer(LayerBase):
     if eval_for_output_loss:
       assert eval
       assert all([layer.output_loss is not None for layer in sources])
+      """
+      sources=[InternalLayer(name=layer.name, network=self.network,
+                output=Data(name=str(layer.output_loss.op.name), 
+                  shape=layer.output_loss.get_shape(), batch_dim_axis=0, dtype=layer.output_loss.dtype.name, 
+                  feature_dim_axis=None, time_dim_axis=None,
+                  placeholder=layer.output_loss)
+                )
+                for layer in sources]
+      """
       self.output_loss = self._op_kind_eval(
-        sources=[InternalLayer(name=layer.name, network=self.network, output=Data.from_tensor(layer.output_loss))
-                 for layer in sources],
+        sources=[layer.output_loss for layer in sources],
         eval_str=eval, eval_locals=eval_locals)
     if with_bias:
       with self.var_creation_scope():
@@ -7668,6 +7676,101 @@ class FastBaumWelchLayer(_ConcatInputLayer):
     super(FastBaumWelchLayer, cls).transform_config_dict(d, network=network, get_layer=get_layer)
     if d.get("staircase_seq_len_source"):
       d["staircase_seq_len_source"] = get_layer(d["staircase_seq_len_source"])
+
+  @classmethod
+  def get_out_data_from_opts(cls, name, sources, **kwargs):
+    """
+    :param str name:
+    :param list[LayerBase] sources:
+    :rtype: Data
+    """
+    return get_concat_sources_data_template(sources, name="%s_output" % name).copy_as_time_major()
+
+
+class MultiEndFastBaumWelchLayer(_ConcatInputLayer):
+  """
+  Calls :func:`multi_end_fast_baum_welch`.
+  We expect that our input are +log scores, e.g. use log-softmax.
+  """
+  layer_class = "multi_end_fast_bw"
+  recurrent = True
+
+  def __init__(self, fsa_source, efficient=False, debug_dump=False, debug_dump_prefix='', 
+               input_type="log_prob", am_scale=1, frame_rejection_threshold=0.0, min_prob=0.0,
+               read_gradient=False, discard_silence=True, margin=0.0, **kwargs):
+    """
+    :param dict[str] sprint_opts:
+    """
+    super(MultiEndFastBaumWelchLayer, self).__init__(**kwargs)
+    data = self.input_data.copy_as_time_major()
+    # We want the scores in -log space.
+    if input_type == "log_prob":
+      am_scores = -data.placeholder
+    elif input_type == "prob":
+      if len(self.sources) == 1 and self.sources[0].output_before_activation:
+        am_scores = -self.sources[0].output_before_activation.get_log_output()
+        if self.sources[0].output.is_batch_major:
+          from TFUtil import swapaxes
+          am_scores = swapaxes(am_scores, 0, 1)
+      else:
+        from TFUtil import safe_log
+        am_scores = -safe_log(data.placeholder)
+    else:
+      raise Exception("%s: invalid input_type %r" % (self, input_type))
+    if min_prob > 0:
+      am_scores = tf.minimum(am_scores, -numpy.log(min_prob))  # in -log space
+    if am_scale != 1:
+      am_scores *= am_scale
+
+    from TFUtil import sequence_mask_time_major
+    seq_mask = sequence_mask_time_major(data.get_sequence_lengths())
+    from TFNativeOp import fast_baum_welch_by_sprint_automata, multiend_fast_baum_welch, multiend_margin_fast_baum_welch
+
+    # calculation of denominator scores
+    import os
+    from Fsa import loadWfst
+    assert isinstance(fsa_source, str) and os.path.exists(fsa_source), \
+      "FSA source path not specified correctly or non-existent."
+    #TODO: This only works for single sequence batches.
+    single_wfst = loadWfst(fsa_source)
+    if margin == 0.0:
+      fwdbwd, obs_scores = multiend_fast_baum_welch(
+        am_scores = am_scores,
+        edges = single_wfst["edges"],
+        weights = single_wfst["weights"],
+        start_states = single_wfst["start_states"],
+        end_states = single_wfst["end_states"],
+        end_state_weights = single_wfst["end_state_weigths"],
+        float_idx=seq_mask,
+        state_buffer = tf.zeros((2, single_wfst["num_states"]*tf.shape(am_scores)[1])),
+        efficient = efficient)
+    else:
+      fwdbwd, obs_scores = multiend_margin_fast_baum_welch(
+        am_scores=am_scores,
+        accuracies = margin * num,
+        edges=single_wfst["edges"],
+        weights=single_wfst["weights"],
+        start_states=single_wfst["start_states"],
+        end_states=single_wfst["end_states"],
+        end_state_weights=single_wfst["end_state_weigths"],
+        float_idx=seq_mask,
+        state_buffer=tf.zeros((2, single_wfst["num_states"] * tf.shape(am_scores)[1])))
+
+    loss = obs_scores[0]
+    self.output_loss = loss
+
+    bw  = tf.exp(-fwdbwd)
+    self.output.placeholder = bw
+    self.output.size_placeholder = data.size_placeholder.copy()
+
+  @classmethod
+  def transform_config_dict(cls, d, network, get_layer):
+    """
+    :param dict[str] d:
+    :param TFNetwork.TFNetwork network:
+    :param get_layer:
+    """
+    super(MultiEndFastBaumWelchLayer, cls).transform_config_dict(d, network=network, get_layer=get_layer)
 
   @classmethod
   def get_out_data_from_opts(cls, name, sources, **kwargs):
@@ -9534,6 +9637,174 @@ class FastBaumWelchLoss(Loss):
       return None  # we don't have it
     # Use default frame-wise error to reference target.
     return super(FastBaumWelchLoss, self).get_error()
+
+class LFMMILoss(Loss):
+  """
+  The loss is calculated via :func:`fast_baum_welch` (see FastBaumWelchLoss)
+  and :func:`multiend_fast_baum_welch`
+  """
+  class_name = "lf_mmi"
+  recurrent = True
+
+  def __init__(self, fast_bw_opts, num_sprint_opts=None, prior_file=None, prior_scale=0.0, efficient=False,
+                debug_dump=False, debug_dump_prefix='', am_scale=1, frame_rejection_threshold=0.0,
+                read_gradient=False, discard_silence=True, margin=0.0, **kwargs):
+    """
+    :param dict[str] sprint_opts:
+    """
+    super(LFMMILoss, self).__init__(**kwargs)
+    self.fast_bw_opts = fast_bw_opts
+    self.num_sprint_opts = num_sprint_opts
+    self.prior_file = prior_file
+    self.prior_scale = prior_scale
+    self.efficient = efficient
+    self.debug_dump = debug_dump
+    self.debug_dump_prefix = debug_dump_prefix
+    self.am_scale = am_scale
+    self.frame_rejection_threshold = frame_rejection_threshold
+    self.read_gradient = read_gradient
+    self.discard_silence = discard_silence
+    self.margin = margin
+    from TFUtil import custom_gradient
+    custom_gradient.register_generic_loss_and_error_signal()
+
+  def get_value(self):
+    with tf.name_scope("LFMMILoss"):
+      """
+      data = self.input_data.copy_as_time_major()
+      # We want the scores in -log space.
+      if input_type == "log_prob":
+        am_scores = -data.placeholder
+      elif input_type == "prob":
+        if len(self.sources) == 1 and self.sources[0].output_before_activation:
+          am_scores = -self.sources[0].output_before_activation.get_log_output()
+          if self.sources[0].output.is_batch_major:
+            from TFUtil import swapaxes
+            am_scores = swapaxes(am_scores, 0, 1)
+        else:
+          from TFUtil import safe_log
+          am_scores = -safe_log(data.placeholder)
+      else:
+        raise Exception("%s: invalid input_type %r" % (self, input_type))
+      if min_prob > 0:
+        am_scores = tf.minimum(am_scores, -numpy.log(min_prob))  # in -log space
+      if am_scale != 1:
+        am_scores *= am_scale
+      """
+      seq_tags = self.base_network.get_seq_tags()
+      # assert self.output_with_activation.is_softmax_act_func()
+      output_before_softmax = self.output_with_activation.get_logits()
+      if not self.output.is_time_major:
+        output_before_softmax = swapaxes(output_before_softmax, self.output.time_dim_axis, self.output.batch_dim_axis)
+      output = self.output.get_placeholder_as_time_major()
+      if self.debug_dump:
+        output = tf.py_func(np_save_wrapper, ["{}nn_".format(self.debug_dump_prefix), seq_tags, output], tf.float32)
+      am_scores = - output
+      if self.am_scale != 1:
+        am_scores *= self.am_scale
+      """
+      mlog_output = -self.am_scaling_factor*tf.log(output)
+      if self.prior_scale > 0.0:
+        import numpy as np
+        assert self.prior_file is not None
+        with open(self.prior_file) as pf:
+          for line in pf:
+            if line.startswith('<'):
+              continue
+            prior = tf.constant(np.array(line.split(),dtype=np.float32))
+        mlog_output -= self.prior_scale*prior
+      """
+      from TFUtil import sequence_mask_time_major
+      seq_mask = sequence_mask_time_major(self.output_seq_lens)
+      from TFNativeOp import fast_baum_welch_by_sprint_automata, multiend_fast_baum_welch, multiend_margin_fast_baum_welch
+
+      # calculation of numerator scores
+      if self.fast_bw_opts.get("num_fsa_source", "sprint") == "sprint":
+        assert isinstance(self.num_sprint_opts, dict), "you need to specify sprint_opts in the output layer"
+        num_fwdbwd, num_obs_scores = fast_baum_welch_by_sprint_automata(
+          sprint_opts=self.num_sprint_opts,
+          am_scores=am_scores,
+          float_idx=seq_mask,
+          tags=seq_tags)
+        num = tf.exp(-num_fwdbwd)
+      elif self.fast_bw_opts.get("num_fsa_source", "sprint") == "viterbi":
+  #        self.target_flat = tf.py_func(np_save_wrapper, ["target_flat_", seq_tags[0], self.target_flat], tf.int32)
+        num_obs_scores = tf.ones([tf.shape(output)[0]])
+        num =  tf.expand_dims(tf.one_hot(self.target_flat, depth=tf.shape(output)[-1]),axis=1)
+      else:
+        raise NotImplementedError("invalid fsa_source %r" % self.fast_bw_opts.get("num_fsa_source"))
+
+      # calculation of denominator scores
+      if self.fast_bw_opts.get("den_fsa_source", "file") == "file":
+        import os
+        from Fsa import loadWfst
+        assert isinstance(self.fast_bw_opts.get("den_fsa_file"), str) and os.path.exists(
+          self.fast_bw_opts.get("den_fsa_file")), "you need to specify the path to the search FSA in den_fsa_file"
+        #TODO: This only works for single sequence batches.
+        single_wfst = loadWfst(self.fast_bw_opts.get("den_fsa_file"))
+  #        for key, val in single_wfst.items():
+  #          print(key,val.shape)
+        if self.margin == 0.0:
+          den_fwdbwd, den_obs_scores = multiend_fast_baum_welch(
+            am_scores = am_scores,
+            edges = single_wfst["edges"],
+            weights = single_wfst["weights"],
+            start_states = single_wfst["start_states"],
+            end_states = single_wfst["end_states"],
+            end_state_weights = single_wfst["end_state_weigths"],
+            float_idx=seq_mask,
+            state_buffer = tf.zeros((2, single_wfst["num_states"]*tf.shape(am_scores)[1])),
+            efficient = self.efficient)
+        else:
+          den_fwdbwd, den_obs_scores = multiend_margin_fast_baum_welch(
+            am_scores=am_scores,
+            accuracies = self.margin*num,
+            edges=single_wfst["edges"],
+            weights=single_wfst["weights"],
+            start_states=single_wfst["start_states"],
+            end_states=single_wfst["end_states"],
+            end_state_weights=single_wfst["end_state_weigths"],
+            float_idx=seq_mask,
+            state_buffer=tf.zeros((2, single_wfst["num_states"] * tf.shape(am_scores)[1])))
+        den = tf.exp(-den_fwdbwd)
+      else:
+        raise NotImplementedError("invalid fsa_source %r" % self.fast_bw_opts.get("fsa_source"))
+
+
+      loss = self.reduce_func(num_obs_scores[0] - den_obs_scores[0])
+      if self.debug_dump:
+        import os.path
+        den = tf.py_func(np_save_wrapper, ["{}den_".format(self.debug_dump_prefix), seq_tags, den], tf.float32)
+        #den = tf.Print(den, [tf.slice(den,slice,[1,-1,-1])], summarize=9001, message='Numerator ')
+        num =  tf.py_func(np_save_wrapper, ["{}num_".format(self.debug_dump_prefix), seq_tags, num], tf.float32)
+        #num = tf.Print(num, [tf.slice(num,slice,[1,-1,-1])], summarize=9001, message='Denominator ')
+      grad_x = (den - num) #* tf.expand_dims(seq_mask, 2)
+      if self.frame_rejection_threshold > 0.0:
+  #        a = tf.print(tf.shape(output),"output_shape: ")
+  #        b = tf.print(self.target, "target: ")
+  #        c = tf.print(tf.shape(self.target),"target_shape: ")
+        condition = tf.reduce_any(tf.less(tf.where(tf.greater(tf.one_hot(tf.transpose(self.target.placeholder), depth=tf.shape(output)[-1], axis=-1),tf.constant(0.5)),den,tf.ones_like(den)),tf.constant(self.frame_rejection_threshold)),axis=tf.constant([1,2]))
+        grad_x = tf.where(condition, tf.zeros_like(grad_x), grad_x)
+      if self.discard_silence:
+        grad_x = grad_x * ( tf.ones([tf.shape(output)[-1]]) + tf.scatter_nd(tf.constant([[-1]])+tf.shape(output)[-1], tf.constant([-1.0],dtype=tf.float32),[tf.shape(output)[-1]]))
+      if self.debug_dump:
+        import os.path
+        grad_x = tf.py_func(np_save_wrapper, ["{}grad_x".format(self.debug_dump_prefix), seq_tags, grad_x], tf.float32)
+      if self.read_gradient:
+        grad_x = tf.py_func(np_load_wrapper, ["_numerator.txt", seq_tags[0], grad_x], tf.float32)
+      #if self.debug_dump:
+        #grad_x = tf.Print(grad_x, [tf.slice(grad_x,slice,[1,-1,-1])], summarize=9001, message='LFMMI error_signal ')
+        #loss = tf.Print(loss, [loss], message='LFMMI loss ')
+
+      from TFUtil import custom_gradient
+      loss = custom_gradient.generic_loss_and_error_signal(loss=loss, x=output_before_softmax, grad_x=grad_x)
+      return loss
+
+  def get_error(self):
+    if self.target is None:
+      return None  # we don't have it
+    # Use default frame-wise error to reference target.
+    return super(LFMMILoss, self).get_error()
 
 
 class ViaLayerLoss(Loss):

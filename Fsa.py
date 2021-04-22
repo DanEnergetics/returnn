@@ -1256,6 +1256,46 @@ def fast_bw_fsa_staircase(seq_lens, with_loop=False, max_skip=None, start_max_sk
     start_end_states=numpy.array(start_end_states).transpose())
 
 
+def loadWfst(filename):
+  import xml.etree.ElementTree as ET
+
+  tree = ET.parse(filename)
+  root = tree.getroot()
+  single_wfst = dict()
+  single_wfst['edges'] = []
+  single_wfst['weights'] = []
+  single_wfst['start_states'] = numpy.array([root.attrib['initial']], dtype=numpy.uint32)
+  single_wfst['end_states'] = []
+  single_wfst['end_state_weigths'] = []
+  single_wfst['num_states'] = len(root)
+
+  for state in root:
+    if state.tag != 'state':
+      continue  # not interested in input-alphabet
+    state_id = numpy.uint32(state.attrib['id'])
+    if state[0].tag == 'final':
+      single_wfst['end_states'].append([numpy.int32(0), state_id])
+      if state[1].tag == 'weight':
+        single_wfst['end_state_weigths'].append(numpy.float32(state[1].text))
+      else:
+        single_wfst['end_state_weigths'].append(numpy.float32(0.))
+    for arc in state:
+      if arc.tag != 'arc':
+        continue  # alredy handeled 'final' and 'weight'
+      target = numpy.uint32(arc.attrib['target'])
+      emission_id = numpy.uint32(arc[0].text)
+      if len(arc) > 1:
+        weight = numpy.float32(arc[1].text)
+      else:
+        weight = numpy.float32(0.)
+      single_wfst['edges'].append([state_id, target, emission_id, numpy.int32(0)])
+      single_wfst['weights'].append(weight)
+  for key, val in single_wfst.items():
+    single_wfst[key] = numpy.array(val)
+  single_wfst["edges"] = numpy.transpose(single_wfst["edges"])
+  return  single_wfst
+
+
 def main():
   """
   Demo

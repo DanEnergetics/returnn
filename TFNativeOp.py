@@ -1276,6 +1276,119 @@ def fast_baum_welch_staircase(am_scores, seq_lens, **opts):
     am_scores=am_scores, edges=edges, weights=weights, start_end_states=start_end_states, float_idx=float_idx)
 
 
+def make_multiend_fast_baum_welch_op(**kwargs):
+  """
+  :return: op
+  :rtype: (tf.Tensor) -> tuple[tf.Tensor]
+  """
+  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MultiEndFastBaumWelchOp), **kwargs)
+  return maker.make_op()
+
+def make_efficient_multiend_fast_baum_welch_op(**kwargs):
+  """
+  :return: op
+  :rtype: (tf.Tensor) -> tuple[tf.Tensor]
+  """
+  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MemoryEfficientMultiEndFastBaumWelchOp), **kwargs)
+  return maker.make_op()
+
+def make_efficient_multiseq_multiend_fast_baum_welch_op(**kwargs):
+  """
+  :return: op
+  :rtype: (tf.Tensor) -> tuple[tf.Tensor]
+  """
+  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MemoryEfficientMultiSeqMultiEndFastBaumWelchOp), **kwargs)
+  return maker.make_op()
+
+
+def multiend_fast_baum_welch(am_scores, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer=None, efficient=False):
+  """
+  :param tf.Tensor am_scores: (time, batch, dim), in -log space
+  :param tf.Tensor edges: (4,num_edges), edges of the graph (from,to,emission_idx,sequence_idx)
+  :param tf.Tensor weights: (num_edges,), weights of the edges
+  :param tf.Tensor start_states: (1, batch), state idx of start state in automaton. there is only one single automaton.
+  :param tf.Tensor end_states: (2, num_end_states), (sequence_idx,end_state_idx) end state idx in automaton.
+  :param tf.Tensor float_idx: (time, batch) -> 0 or 1 (index mask, via seq lens)
+  :param tf.Tensor state_buffer: (2, num_states)
+  :return: (fwdbwd, obs_scores), fwdbwd is (time, batch, dim), obs_scores is (time, batch), in -log space
+  :rtype: (tf.Tensor, tf.Tensor)
+  """
+  if efficient > 1:
+    print("Warning: experimental multiseq op is used")
+    op = make_efficient_multiseq_multiend_fast_baum_welch_op()
+  elif efficient:
+    op = make_efficient_multiend_fast_baum_welch_op()
+  else:
+    op = make_multiend_fast_baum_welch_op()
+  float_idx = tf.cast(float_idx, tf.float32)
+  if state_buffer is None:
+    last_state_idx = tf.reduce_max(end_states[:,1])  # see get_automata_for_batch
+    state_buffer = tf.zeros((2, (last_state_idx + 1)*am_scores.shape[1]))
+  fwdbwd, obs_scores = op(am_scores, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer)
+  return fwdbwd, obs_scores
+
+def make_multiend_margin_fast_baum_welch_op(**kwargs):
+  """
+  :return: op
+  :rtype: (tf.Tensor) -> tuple[tf.Tensor]
+  """
+  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MarginMultiEndFastBaumWelchOp), **kwargs)
+  return maker.make_op()
+
+def multiend_margin_fast_baum_welch(am_scores, accuracies, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer=None):
+  """
+  :param tf.Tensor am_scores: (time, batch, dim), in -log space
+  :param tf.Tensor accuracies: (time, batch, dim), in -log space
+  :param tf.Tensor edges: (4,num_edges), edges of the graph (from,to,emission_idx,sequence_idx)
+  :param tf.Tensor weights: (num_edges,), weights of the edges
+  :param tf.Tensor start_states: (1, batch), state idx of start state in automaton. there is only one single automaton.
+  :param tf.Tensor end_states: (2, num_end_states), (sequence_idx,end_state_idx) end state idx in automaton.
+  :param tf.Tensor float_idx: (time, batch) -> 0 or 1 (index mask, via seq lens)
+  :param tf.Tensor state_buffer: (2, num_states)
+  :return: (fwdbwd, obs_scores), fwdbwd is (time, batch, dim), obs_scores is (time, batch), in -log space
+  :rtype: (tf.Tensor, tf.Tensor)
+  """
+  op = make_multiend_margin_fast_baum_welch_op()
+  float_idx = tf.cast(float_idx, tf.float32)
+  if state_buffer is None:
+    last_state_idx = tf.reduce_max(end_states[:,1])  # see get_automata_for_batch
+    state_buffer = tf.zeros((2, (last_state_idx + 1)*am_scores.shape[1]))
+  fwdbwd, obs_scores = op(am_scores, accuracies, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer)
+  return fwdbwd, obs_scores
+
+
+
+def make_efficient_multiend_accuracy_fast_baum_welch_op(**kwargs):
+  """
+  :return: op
+  :rtype: (tf.Tensor) -> tuple[tf.Tensor]
+  """
+  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MemoryEfficientMultiEndAccuracyFastBaumWelchOp), **kwargs)
+  return maker.make_op()
+
+
+def multiend_accuracy_fast_baum_welch(am_scores, accuracies, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer=None):
+  """
+  :param tf.Tensor am_scores: (time, batch, dim), in -log space
+  :param tf.Tensor accuracies: (time, batch, dim), in -log space
+  :param tf.Tensor edges: (4,num_edges), edges of the graph (from,to,emission_idx,sequence_idx)
+  :param tf.Tensor weights: (num_edges,), weights of the edges
+  :param tf.Tensor start_states: (1, batch), state idx of start state in automaton. there is only one single automaton.
+  :param tf.Tensor end_states: (2, num_end_states), (sequence_idx,end_state_idx) end state idx in automaton.
+  :param tf.Tensor float_idx: (time, batch) -> 0 or 1 (index mask, via seq lens)
+  :param tf.Tensor state_buffer: (4, num_states)
+  :return: (fwdbwd, fwdbwd_ac, obs_scores, ac_scores), fwdbwd is (time, batch, dim), obs_scores is (time, batch), in -log space
+  :rtype: (tf.Tensor, tf.Tensor, tf.Tensor, tf.Tensor)
+  """
+  op = make_efficient_multiend_accuracy_fast_baum_welch_op()
+  float_idx = tf.cast(float_idx, tf.float32)
+  if state_buffer is None:
+    last_state_idx = tf.reduce_max(end_states[:,1])  # see get_automata_for_batch
+    state_buffer = tf.zeros((4, last_state_idx + 1))
+  fwdbwd, fwdbwd_ac, obs_scores, ac_scores = op(am_scores, accuracies, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer)
+  return fwdbwd, fwdbwd_ac, obs_scores, ac_scores
+
+
 def ctc_loss(logits, logits_seq_lens, logits_time_major, targets, targets_seq_lens,
              ctc_merge_repeated=True, logits_normalize=True, grad_wrt_softmax_in=True):
   """

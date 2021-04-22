@@ -630,7 +630,8 @@ class Data(object):
     :rtype: Data
     """
     assert x.get_shape().ndims == 0, "currently only scalars supported"
-    return Data(name=str(x.op.name), shape=(), batch_dim_axis=None, dtype=x.dtype.name, placeholder=x)
+    if x.get_shape().ndims == 0:
+      return Data(name=str(x.op.name), shape=(), batch_dim_axis=None, dtype=x.dtype.name, placeholder=x)
 
   @classmethod
   def create_undefined(cls, name=None):
