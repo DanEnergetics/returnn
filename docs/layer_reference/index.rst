@@ -10,12 +10,15 @@ Layers / Modules
     basic.rst
     shape.rst
     recurrent.rst
+    units.rst
     attention.rst
     norm.rst
+    regularization.rst
     custom.rst
     utility.rst
     loss.rst
     softmax.rst
-    units.rst
+    generative.rst
+    alignment.rst
 
 

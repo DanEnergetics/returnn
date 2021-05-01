@@ -7,57 +7,70 @@ Recurrent Layers
 Choice Layer
 ------------
 
-.. autoclass:: TFNetworkRecLayer.ChoiceLayer
+.. autoclass:: returnn.tf.layers.rec.ChoiceLayer
     :members:
     :undoc-members:
 
-Decision Layer
---------------
+Choice Get Beam Scores Layer
+----------------------------
 
-.. autoclass:: TFNetworkRecLayer.DecideLayer
+.. autoclass:: returnn.tf.layers.rec.ChoiceGetBeamScoresLayer
+    :members:
+    :undoc-members:
+
+Decide Layer
+------------
+
+.. autoclass:: returnn.tf.layers.rec.DecideLayer
     :members:
     :undoc-members:
 
 Get Accumulated Output Layer
 ----------------------------
 
-.. autoclass:: TFNetworkRecLayer.GetRecAccumulatedOutputLayer
+.. autoclass:: returnn.tf.layers.rec.GetRecAccumulatedOutputLayer
     :members:
     :undoc-members:
 
 Get Last Hidden State Layer
 ---------------------------
 
-.. autoclass:: TFNetworkRecLayer.GetLastHiddenStateLayer
+.. autoclass:: returnn.tf.layers.rec.GetLastHiddenStateLayer
     :members:
     :undoc-members:
 
-Positional Encoding Layer
--------------------------
+Masked Computation Layer
+------------------------
 
-.. autoclass:: TFNetworkRecLayer.PositionalEncodingLayer
+.. autoclass:: returnn.tf.layers.rec.MaskedComputationLayer
+    :members:
+    :undoc-members:
+
+Unmasking Layer
+---------------
+
+.. autoclass:: returnn.tf.layers.rec.UnmaskLayer
     :members:
     :undoc-members:
 
 Recurrent Layer
 ---------------
 
-.. autoclass:: TFNetworkRecLayer.RecLayer
+.. autoclass:: returnn.tf.layers.rec.RecLayer
     :members:
     :undoc-members:
 
 RNN Cell Layer
 --------------
 
-.. autoclass:: TFNetworkRecLayer.RnnCellLayer
+.. autoclass:: returnn.tf.layers.rec.RnnCellLayer
     :members:
     :undoc-members:
-
 
 Self-Attention Layer
 --------------------
 
-.. autoclass:: TFNetworkRecLayer.SelfAttentionLayer
+.. autoclass:: returnn.tf.layers.rec.SelfAttentionLayer
     :members:
     :undoc-members:
 

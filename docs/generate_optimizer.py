@@ -1,5 +1,5 @@
 import os
-import TFUpdater
+import returnn.tf.updater as updater
 
 header_text = """
 .. _optimizer:
@@ -8,15 +8,16 @@ header_text = """
 Optimizer
 =========
 
+This is a list of all optimizers that can be used with RETURNN.
+If you are looking on how to set the optimizer correctly in the RETURNN config,
+please have a look at the :ref:`optimizer settings <optimizer_settings>`.
+
 """
 
 
 def generate():
-  if not os.path.exists("returnn"):
-    os.symlink("..", "returnn")
-
-  TFUpdater._init_optimizer_classes_dict()
-  optimizer_dict = TFUpdater._OptimizerClassesDict
+  updater._init_optimizer_classes_dict()
+  optimizer_dict = updater._OptimizerClassesDict
 
 
   rst_file = open("optimizer.rst", "w")
@@ -27,6 +28,8 @@ def generate():
     if not optimizer_name.endswith("optimizer"):
       module = optimizer_class.__module__
       class_name = optimizer_class.__name__
+      if class_name == "creator":
+        continue
       name = class_name[:-len("Optimizer")]
 
       rst_file.write("\n")

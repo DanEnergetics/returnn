@@ -4,12 +4,13 @@
 TensorFlow LSTM Benchmark
 =========================
 
-There are multiple LSTM implementations/kernels available in TensorFlow, and we also have our own kernel.
+There are multiple LSTM implementations/kernels available in TensorFlow, and we also have our own kernel
+(via :ref:`native_ops`).
 In this benchmark, we try to compare the runtime performance during training for each of the kernels.
 We try to measure in a way that it should be generic and not be specific for our Returnn framework.
 You can run this benchmark yourself with `this script <https://github.com/rwth-i6/returnn/blob/master/demos/demo-tf-lstm-benchmark.py>`_.
 
-In Returnn with the TensorFlow backend, the ``rec`` layer (:class:`TFNetworkRecLayer.RecLayer`)
+In Returnn with the TensorFlow backend, the ``rec`` layer (:class:`returnn.tf.layers.rec.RecLayer`)
 you can use these LSTM kernels via the ``unit`` argument:
 
 * ``BasicLSTM`` (GPU and CPU).
@@ -21,14 +22,14 @@ you can use these LSTM kernels via the ``unit`` argument:
     via `dynamic_rnn <https://www.tensorflow.org/api_docs/python/tf/nn/dynamic_rnn>`_.
     I.e. the cell itself is pure TensorFlow, and the loop over time is done via ``tf.while_loop``.
     This has some more options compared to ``BasicLSTM``.
-* ``LSTMBlock`` (GPU and CPU).
-    Uses `tf.contrib.rnn.LSTMBlockCell <https://www.tensorflow.org/api_docs/python/tf/contrib/rnn/LSTMBlockCell>`_
+* ``LSTMBlock`` (GPU and CPU, only TF 1).
+    Uses `tf.contrib.rnn.LSTMBlockCell <https://www.tensorflow.org/versions/r1.15/api_docs/python/tf/contrib/rnn/LSTMBlockCell>`_
     via `dynamic_rnn <https://www.tensorflow.org/api_docs/python/tf/nn/dynamic_rnn>`_.
     The time-step operation is implemented as a single TF operation,
     and the loop over time is done via ``tf.while_loop``.
     Thus this should be faster than ``BasicLSTM`` and ``StandardLSTM``.
-* ``LSTMBlockFused`` (GPU and CPU).
-    Uses `tf.contrib.rnn.LSTMBlockFusedCell <https://www.tensorflow.org/api_docs/python/tf/contrib/rnn/LSTMBlockFusedCell>`_.
+* ``LSTMBlockFused`` (GPU and CPU, only TF 1).
+    Uses `tf.contrib.rnn.LSTMBlockFusedCell <https://www.tensorflow.org/versions/r1.15/api_docs/python/tf/contrib/rnn/LSTMBlockFusedCell>`_.
     The loop over time is part of the op ("fused" in TF terminology),
     thus this is like ``NativeLSTM`` and ``CudnnLSTM`` a single op for the whole calculation.
     This is based on ``LSTMBlock`` and should thus be faster than ``LSTMBlock``.
@@ -40,7 +41,12 @@ you can use these LSTM kernels via the ``unit`` argument:
 * ``NativeLSTM`` (GPU and CPU).
     Uses our own CUDA kernel which can also be compiled on CPU.
     The loop over time is also done via C++ code inside the op ("fused").
-    See :mod:`TFNativeOp`.
+    See :mod:`returnn.native_op`.
+* ``NativeLstm2`` (GPU and CPU).
+    Uses our own CUDA kernel which can also be compiled on CPU.
+    The loop over time is also done via C++ code inside the op ("fused").
+    This should be slightly faster than ``NativeLstm``.
+    See :mod:`returnn.native_op`.
 
 If you just use ``LSTM``, it will currently use ``NativeLSTM`` by default.
 Except of ``NativeLSTM``, all of these kernels are part of the official TensorFlow framework.

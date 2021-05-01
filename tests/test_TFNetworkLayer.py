@@ -1,27 +1,24 @@
 
 # start: nosetests $this_file --nologcapture
 from __future__ import division
+
+import _setup_test_env  # noqa
 import logging
-logging.getLogger('tensorflow').disabled = True
+import os
 import tensorflow as tf
 import sys
-sys.path += ["."]  # Python 3 hack
 from nose.tools import assert_equal, assert_is_instance
 import contextlib
 import unittest
 import numpy.testing
 from pprint import pprint
-import better_exchook
-better_exchook.replace_traceback_format_tb()
-
-from Config import Config
-from TFNetwork import *
-from TFNetworkLayer import *
-from Log import log
-import TFUtil
-TFUtil.debug_register_better_repr()
-
-log.initialize(verbosity=[5])
+from returnn.util import better_exchook
+from returnn.config import Config
+from returnn.tf.network import *
+from returnn.tf.layers.basic import *
+from returnn.log import log
+import returnn.tf.compat as tf_compat
+import returnn.tf.util.basic as tf_util
 
 print("TF version:", tf.__version__)
 print("Numpy version:", numpy.__version__)
@@ -30,16 +27,16 @@ print("Numpy version:", numpy.__version__)
 @contextlib.contextmanager
 def make_scope():
   """
-  :rtype: tf.Session
+  :rtype: tf.compat.v1.Session
   """
   with tf.Graph().as_default() as graph:
-    with tf.Session(graph=graph) as session:
+    with tf_compat.v1.Session(graph=graph) as session:
       yield session
 
 
 def make_feed_dict(data_list, same_time=False, n_batch=3, n_time=7):
   """
-  :param list[TFUtil.Data]|ExternData data_list:
+  :param list[returnn.tf.util.data.Data]|ExternData data_list:
   :param bool same_time:
   :param int n_batch:
   :param int n_time:
@@ -180,7 +177,7 @@ def test_concat_sources_dim1():
     out = network.get_default_output_layer()
     assert out.output.shape == (None, 9)
     feed_dict = make_feed_dict(network.extern_data.data.values(), same_time=True)
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     session.run(out.output.placeholder, feed_dict=feed_dict)
 
 
@@ -199,7 +196,7 @@ def test_LinearLayer_batch_feature_major():
     out_template.sanity_check()
     assert out_template.shape == (n_out, None) and (out_template.feature_dim_axis, out_template.time_dim_axis) == (1, 2)
     assert out_template.is_batch_feature_major
-    with tf.variable_scope("lin"):
+    with tf_compat.v1.variable_scope("lin"):
       layer = LinearLayer(
         name="lin", network=network, n_out=n_out, activation=None, sources=[source], output=out_template)
     layer.output.sanity_check()
@@ -210,7 +207,7 @@ def test_LinearLayer_batch_feature_major():
     feed_dict = {
       source.output.placeholder: numpy.random.normal(size=(n_batch, n_in, n_time)).astype("float32"),
       source.output.size_placeholder[1]: numpy.array(n_times, dtype="int32")}
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     session.run(layer.output.placeholder, feed_dict=feed_dict)
 
 
@@ -249,7 +246,7 @@ def test_batch_norm():
     import numpy as np
     net = TFNetwork(extern_data=ExternData())
     net.train_flag = True
-    with tf.variable_scope("src_nchw"):
+    with tf_compat.v1.variable_scope("src_nchw"):
       src_nhwc = InternalLayer(name="src_nchw", network=net, out_type={"dim": 16,
                                                                        "shape": (None, 16, 16),
                                                                        "batch_dim_axis": 0,
@@ -257,8 +254,8 @@ def test_batch_norm():
                                                                        "feature_dim_axis": 3,
                                                                        "sparse": False
                                                                        })
-      src_nhwc.output.placeholder = tf.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
-      src_nhwc.output.size_placeholder = {0: tf.placeholder(shape=(None,), dtype=tf.int32)}
+      src_nhwc.output.placeholder = tf_compat.v1.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
+      src_nhwc.output.size_placeholder = {0: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
 
     rnd = np.random.RandomState(42)
     mean =  tf.constant(rnd.rand(1, 1, 1, 16), name="rand_mean", dtype=tf.float32)
@@ -266,7 +263,7 @@ def test_batch_norm():
     input_data = rnd.rand(10, 11, 16, 16)
     seq_lens = np.array([11, 11, 11, 11, 11, 11, 11, 11, 11, 11])
 
-    with tf.variable_scope("batch_norm_masked_nchw"):
+    with tf_compat.v1.variable_scope("batch_norm_masked_nchw"):
       batch_norm_1 = BatchNormLayer(name="batch_norm_masked_nchw", network=net, masked_time=True,
                                     sample_mean=mean, sample_variance=variance,
                                     sources=[src_nhwc],
@@ -274,7 +271,7 @@ def test_batch_norm():
                                                                                  sources=[src_nhwc],
                                                                                  network=net))
       batch_norm_1.post_init(layer_desc=None)
-    with tf.variable_scope("batch_norm_nonmasked_nchw"):
+    with tf_compat.v1.variable_scope("batch_norm_nonmasked_nchw"):
       batch_norm_2 = BatchNormLayer(name="batch_norm_nonmasked_nchw", network=net, masked_time=False,
                                     sample_mean=mean, sample_variance=variance,
                                     sources=[src_nhwc],
@@ -282,7 +279,7 @@ def test_batch_norm():
                                                                                  sources=[src_nhwc],
                                                                                  network=net))
       batch_norm_2.post_init(layer_desc=None)
-    tf.global_variables_initializer().run()
+    tf_compat.v1.global_variables_initializer().run()
     out_1, seq_lens_1 = session.run([batch_norm_1.output.placeholder,
                                  batch_norm_1.output.size_placeholder[0]],
                                 feed_dict={src_nhwc.output.placeholder: input_data,
@@ -303,7 +300,7 @@ def test_batch_norm_unequal_seq_len():
     import numpy.testing as npt
     net = TFNetwork(extern_data=ExternData())
     net.train_flag = True
-    with tf.variable_scope("src_nhwc"):
+    with tf_compat.v1.variable_scope("src_nhwc"):
       src_nhwc = InternalLayer(name="src_nhwc", network=net, out_type={"dim": 16,
                                                                        "shape": (None, 16, 16),
                                                                        "batch_dim_axis": 0,
@@ -311,8 +308,8 @@ def test_batch_norm_unequal_seq_len():
                                                                        "feature_dim_axis": 3,
                                                                        "sparse": False
                                                                        })
-      src_nhwc.output.placeholder = tf.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
-      src_nhwc.output.size_placeholder = {0: tf.placeholder(shape=(None,), dtype=tf.int32)}
+      src_nhwc.output.placeholder = tf_compat.v1.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
+      src_nhwc.output.size_placeholder = {0: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
 
     rnd = np.random.RandomState(42)
     mean = tf.constant(rnd.rand(1, 1, 1, 16), name="rand_mean", dtype=tf.float32)
@@ -326,7 +323,7 @@ def test_batch_norm_unequal_seq_len():
     n1 = 9 * 11 * 16 + 5 * 16
     n2 = 10 * 11 * 16
 
-    with tf.variable_scope("batch_norm_masked_nchw"):
+    with tf_compat.v1.variable_scope("batch_norm_masked_nchw"):
       batch_norm_1 = BatchNormLayer(name="batch_norm_masked_nchw", network=net, masked_time=True,
                                     sample_mean=mean, sample_variance=variance,
                                     use_shift=False, use_std=False, epsilon=0.0,
@@ -335,7 +332,7 @@ def test_batch_norm_unequal_seq_len():
                                                                                  sources=[src_nhwc],
                                                                                  network=net))
       batch_norm_1.post_init(layer_desc=None)
-    with tf.variable_scope("batch_norm_nonmasked_nchw"):
+    with tf_compat.v1.variable_scope("batch_norm_nonmasked_nchw"):
       batch_norm_2 = BatchNormLayer(name="batch_norm_nonmasked_nchw", network=net, masked_time=False,
                                     sample_mean=mean, sample_variance=variance,
                                     use_shift=False, use_std=False, epsilon=0,
@@ -344,7 +341,7 @@ def test_batch_norm_unequal_seq_len():
                                                                                  sources=[src_nhwc],
                                                                                  network=net))
       batch_norm_2.post_init(layer_desc=None)
-    tf.global_variables_initializer().run()
+    tf_compat.v1.global_variables_initializer().run()
     out_1, seq_lens_1 = session.run([batch_norm_1.output.placeholder,
                                      batch_norm_1.output.size_placeholder[0]],
                                     feed_dict={src_nhwc.output.placeholder: input_data,
@@ -405,7 +402,7 @@ def test_activation_layer_net_construct_two_out():
       }})
     network = TFNetwork(config=config, train_flag=True)
     network.construct_from_dict(config.typed_value("network"))
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     out = network.layers["output"].output.placeholder
     out2 = network.layers["0out"].output.placeholder
     n_batch = 1
@@ -416,6 +413,54 @@ def test_activation_layer_net_construct_two_out():
     v, v2 = session.run([out, out2], feed_dict=feed)
     assert_equal(v.shape, (n_batch, seq_len, num_inputs))
     assert_equal(v.tolist(), [[[0, 0], [0, 0], [2, 2]]])
+
+
+def _test_simple_eval_func(s):
+  with make_scope() as session:
+    num_inputs = 2
+    config = Config()
+    config.update({
+      "extern_data": {"data": {"dim": num_inputs}},
+      "network": {
+        "output": {"class": "eval", "eval": "%s(source(0))" % s, "from": "data"}
+      }})
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(config.typed_value("network"))
+    feed = make_feed_dict(network.extern_data)
+    out = network.get_default_output_layer().output.placeholder
+    session.run(out, feed_dict=feed)
+
+
+def test_simple_eval_tanh():
+  _test_simple_eval_func("tf.tanh")
+
+
+def test_simple_eval_sigmoid():
+  _test_simple_eval_func("tf.sigmoid")
+
+
+def _test_simple_activation(s):
+  with make_scope() as session:
+    num_inputs = 2
+    config = Config()
+    config.update({
+      "extern_data": {"data": {"dim": num_inputs}},
+      "network": {
+        "output": {"class": "activation", "activation": s, "from": "data"}
+      }})
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(config.typed_value("network"))
+    feed = make_feed_dict(network.extern_data)
+    out = network.get_default_output_layer().output.placeholder
+    session.run(out, feed_dict=feed)
+
+
+def test_simple_activation_tanh():
+  _test_simple_activation("tanh")
+
+
+def test_simple_activation_log_sigmoid():
+  _test_simple_activation("log_sigmoid")
 
 
 def test_cnn_building_block():
@@ -449,7 +494,7 @@ def test_cnn_building_block():
       }})
     network = TFNetwork(config=config, train_flag=True)
     network.construct_from_dict(config.typed_value("network"))
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     out = network.layers["output"].output.placeholder
     n_batch = 5
     seq_len = 10
@@ -488,7 +533,7 @@ def test_CombineLayer_simple_add():
     network.construct_from_dict(net_dict)
     out = network.get_default_output_layer()
     feed_dict = make_feed_dict(network.extern_data.data.values(), same_time=True)
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     session.run(out.output.placeholder, feed_dict=feed_dict)
 
 
@@ -508,8 +553,29 @@ def test_CombineLayer_broadcast():
     out = network.get_default_output_layer()
     assert out.output.shape == (None, 9)
     feed_dict = make_feed_dict(network.extern_data.data.values(), same_time=True)
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     session.run(out.output.placeholder, feed_dict=feed_dict)
+
+
+def test_CombineLayer_broadcast_multiple():
+  with make_scope() as session:
+    net_dict = {
+      "p1": {"class": "variable", "shape": (5, 5, 3), "add_batch_axis": False},
+      "p2": {"class": "variable", "shape": (5, 1, 1), "add_batch_axis": False},
+      "combine": {"class": "combine", "kind": "add", "from": ["p1", "p2"]},
+      "output": {"class": "softmax", "loss": "ce", "from": "combine"}
+    }
+    config = Config({"debug_print_layer_output_template": True})
+    config.update(dict(num_inputs=4, num_outputs=9))
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(net_dict)
+    assert_equal(network.get_layer("combine").output.batch_shape, (5, 5, 3))
+    out = network.get_default_output_layer()
+    assert out.output.batch_shape == (5, 5, 9) and not out.output.have_batch_axis()
+    feed_dict = make_feed_dict(network.extern_data.data.values(), same_time=True)
+    session.run(tf_compat.v1.global_variables_initializer())
+    out_v = session.run(out.output.placeholder, feed_dict=feed_dict)
+    assert out_v.shape == out.output.batch_shape
 
 
 def test_CombineLayer_different_batch_axis():
@@ -705,6 +771,110 @@ def test_CombineLayer_two_time_dims_first_not_most_generic_with_n_out():
     assert out_np.shape == (n_time1, n_batch, n_time2, n_dim)
 
 
+def test_CombineLayer_time_broadcast():
+  with make_scope() as session:
+    n_batch, n_time, n_features = 3, 7, 5
+    net_dict = {
+      "output": {"class": "combine", "kind": "add", "from": ["data:in1", "data:in2"]},
+    }
+    config = Config({
+      "debug_print_layer_output_template": True,
+      "extern_data": {
+        "in1": {"shape": (n_features, 1), "batch_dim_axis": None, "time_dim_axis": None, "feature_dim_axis": 0},
+        "in2": {"shape": (n_features, None), "batch_dim_axis": 0, "time_dim_axis": 2}
+      }
+    })
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(net_dict)
+    out = network.get_default_output_layer()
+    assert_equal(out.output.batch_shape, (None, n_features, None))
+    feed_dict = make_feed_dict(network.extern_data, n_batch=n_batch, n_time=n_time)
+    session.run(tf_compat.v1.global_variables_initializer())
+    out_v = session.run(out.output.placeholder, feed_dict=feed_dict)
+    assert out_v.shape == (n_batch, n_features, n_time)
+
+
+def test_CombineLayer_time_broadcast_swapped():
+  with make_scope() as session:
+    n_batch, n_time, n_features = 3, 7, 5
+    net_dict = {
+      "output": {"class": "combine", "kind": "add", "from": ["data:in1", "data:in2"]},
+    }
+    config = Config({
+      "debug_print_layer_output_template": True,
+      "extern_data": {
+        "in1": {"shape": (n_features, None), "batch_dim_axis": 0, "time_dim_axis": 2},
+        "in2": {"shape": (n_features, 1), "batch_dim_axis": None, "time_dim_axis": None, "feature_dim_axis": 0},
+      }
+    })
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(net_dict)
+    out = network.get_default_output_layer()
+    assert_equal(out.output.batch_shape, (None, n_features, None))
+    feed_dict = make_feed_dict(network.extern_data, n_batch=n_batch, n_time=n_time)
+    session.run(tf_compat.v1.global_variables_initializer())
+    out_v = session.run(out.output.placeholder, feed_dict=feed_dict)
+    assert out_v.shape == (n_batch, n_features, n_time)
+
+
+def test_dot_layer_shuffled_remaining_dims_static():
+  with make_scope() as session:
+    import numpy as np
+    net_dict = {
+      "a": {"class": "split_dims", "axis": "static:0", "dims": (2, 3, 5)},
+      "b": {"class": "transpose", "from": ["a"], "perm": {"static:0": "static:1", "static:1": "static:0"}},
+      "dot": {
+        "class": "dot", "from": ["a", "b"],
+        "red1": "static:-1", "red2": "static:-1", "var1": None, "var2": None,
+        "debug": True},
+      "output": {"class": "merge_dims", "axes": "static", "from": ["dot"]}
+    }
+    config = Config()
+    config.update({
+      "extern_data": {"data": {"shape": (30,)}},
+      "network": net_dict
+    })
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(config.typed_dict["network"])
+    out = network.get_default_output_layer(must_exist=True)
+    input_data = np.ones(shape=(17, 30))
+    feed_dict = {network.layers['data'].output.placeholder: input_data}
+
+    # just check that it runs
+    session.run(out.output.placeholder, feed_dict)
+
+
+def test_dot_layer_shuffled_remaining_dims_dynamic():
+  with make_scope() as session:
+    import numpy as np
+    batch_size = 8
+    time_size = 20
+    feat_size = 10
+    net_dict = {
+      "a": {"class": "copy", "from": "data"},
+      "b": {"class": "transpose", "from": ["a"], "perm": {"B": "T", "T": "B"}},
+      "dot": {
+        "class": "dot", "from": ["a", "b"],
+        "red1": "F", "red2": "F", "var1": None, "var2": None,
+        "debug": True},
+      "output": {"class": "copy", "from": ["dot"]}
+    }
+    config = Config()
+    config.update({
+      "num_outputs": 1,
+      "num_inputs": feat_size,
+      "network": net_dict
+    })
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(config.typed_dict["network"])
+    out = network.get_default_output_layer(must_exist=True)
+    input_data = np.ones(shape=(batch_size, time_size, feat_size))
+    feed_dict = {network.layers['data'].output.placeholder: input_data}
+
+    # just check that it runs
+    session.run(out.output.placeholder, feed_dict)
+
+
 def test_dropout_layer_net_construct():
   with make_scope() as session:
     net_dict = {
@@ -720,17 +890,85 @@ def test_subnetwork_layer_net_construct():
   with make_scope() as session:
     net_dict = {
       "ff0": {"class": "forward", "activation": "tanh", "n_out": 3},
-      "sub": {"class": "subnetwork", "from": ["ff0"], "subnetwork": {
+      "sub": {"class": "subnetwork", "from": "ff0", "subnetwork": {
         "ff1": {"class": "forward", "activation": "relu", "n_out": 2},
         "output": {"class": "forward", "activation": "relu", "n_out": 2}
       }},
-      "output": {"class": "softmax", "loss": "ce", "from": ["sub"]}
+      "output": {"class": "softmax", "loss": "ce", "from": "sub"}
     }
     config = Config()
     config.update(dict(num_inputs=4, num_outputs=3))
     network = TFNetwork(config=config, train_flag=True)
     network.construct_from_dict(net_dict)
     assert_equal(network.layers["sub"].output.dim, 2)
+    sub_layer = network.layers["sub"]
+    assert isinstance(sub_layer, SubnetworkLayer)
+    sub_layer_deps = sub_layer.get_dep_layers()
+    assert sub_layer_deps, "%r no deps" % sub_layer
+    all_deps = set()
+    queue = [sub_layer]
+    while queue:
+      layer = queue.pop(0)
+      if layer in all_deps:
+        continue
+      all_deps.add(layer)
+      for dep in layer.get_dep_layers():
+        if dep not in all_deps:
+          queue.append(dep)
+    assert network.layers["ff0"] in all_deps
+
+
+def test_subnet_loss():
+  with make_scope() as session:
+    config = Config({
+      "extern_data": {"data": {"dim": 1}},
+      "debug_print_layer_output_template": True
+    })
+    net_dict = {
+      "sub": {"class": "subnetwork", "from": [], "subnetwork": {
+        "var": {"class": "variable", "shape": [1]},
+        "loss": {"class": "copy", "from": "var", "loss": "as_is"},
+        "output": {"class": "copy", "from": "var"}  # no dep on "loss"
+      }},
+      # Output dep on "sub" to trigger subnet creation.
+      # In theory, it would be nice if the loss is also constructed without that,
+      # but this doesn't work currently as "sub" is never constructed by the current heuristics.
+      "output": {"class": "copy", "from": "sub"}
+    }
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(net_dict)
+    losses_dict, total_loss, total_constraints = network.get_losses_initialized(with_total=True)
+    print("losses:")
+    pprint(losses_dict)
+    assert len(losses_dict) == 1 and set(losses_dict.keys()) == {"sub/loss"}
+
+
+def test_subnet2_loss():
+  with make_scope() as session:
+    config = Config({
+      "extern_data": {"data": {"dim": 1}},
+      "debug_print_layer_output_template": True
+    })
+    net_dict = {
+      "sub": {"class": "subnetwork", "from": [], "subnetwork": {
+        "var": {"class": "variable", "shape": [1]},
+        "loss": {"class": "copy", "from": "var", "loss": "as_is"},
+        "output": {"class": "copy", "from": "var"}  # no dep on "loss"
+      }},
+      # Output dep on "sub" to trigger subnet creation.
+      # In theory, it would be nice if the loss is also constructed without that,
+      # but this doesn't work currently as "sub" is never constructed by the current heuristics.
+      # Specifically depend on "sub/output", because in that case,
+      # the SubnetworkLayer itself might not be created with the new subnet logic,
+      # which is sth we want to test.
+      "output": {"class": "copy", "from": "sub/output"}
+    }
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(net_dict)
+    losses_dict, total_loss, total_constraints = network.get_losses_initialized(with_total=True)
+    print("losses:")
+    pprint(losses_dict)
+    assert len(losses_dict) == 1 and set(losses_dict.keys()) == {"sub/loss"}
 
 
 def test_constant_layer():
@@ -937,6 +1175,47 @@ def test_SoftmaxOverSpatialLayer_window():
     numpy.testing.assert_allclose(out_np[~mask], 0, rtol=1e-5)  # check if masking worked
 
 
+def test_SplitLayer_after_SplitDimsLayer():
+  n_batch, n_time, n_in = 7, 3, 40
+  config = Config({
+    "extern_data": {"data": {"dim": n_in}},
+    "debug_print_layer_output_template": True,
+  })
+  with make_scope():
+    net = TFNetwork(config=config)
+    net.construct_from_dict({
+      "split_heads": {"class": "split_dims", "dims": (2, -1), "axis": "F"},  # [B,T,2,F|20]
+      "split_qkv": {"class": "split", "size_splits": (5, 5, 10), "axis": "F", "from": "split_heads"},
+      "output": {"class": "copy", "from": "split_qkv/0"}})  # [B,T,2,F|5]
+    out_t = net.get_default_output_layer().output.placeholder
+    assert out_t.shape.as_list() == [None, None, 2, 5]
+
+
+def test_SplitLayer_search():
+  n_batch, n_time, n_in, n_out = 7, 3, 10, 10
+  beam_size = 4
+  config = Config({
+    "extern_data": {
+      "data": {"dim": n_in},
+      "classes": {"dim": n_out, "sparse": True, "available_for_inference": False}},
+    "debug_print_layer_output_template": True
+  })
+  with make_scope():
+    net = TFNetwork(config=config, search_flag=True, train_flag=False, eval_flag=True)
+    net.construct_from_dict({
+      "encoder_seq": {"class": "linear", "activation": "tanh", "n_out": 5},
+      "encoder": {"class": "reduce", "mode": "sum", "from": ["encoder_seq"], "axis": "T"},
+      "output": {"class": "rec", "from": [], "target": "classes", "max_seq_len": 20, "unit": {
+        "embed": {"class": "linear", "from": ["prev:output"], "activation": None, "n_out": 10},
+        "split": {"class": "split", "size_splits": (5, 5), "axis": "F", "from": ["embed"]},
+        "output_prob": {"class": "softmax", "from": ["split/0", "base:encoder"], "target": "classes", "loss": "ce"},
+        "output": {
+          "class": "choice", "target": "classes", "beam_size": beam_size, "from": ["output_prob"], "initial_output": 0},
+        "end": {"class": "compare", "from": ["output"], "value": 0}
+      }},
+      "decision": {"class": "decide", "from": ["output"], "loss": "edit_distance", "target": "classes"}})
+
+
 def test_SplitDimsLayer_simple_feat():
   n_batch, n_time, n_in = 7, 3, 20
   config = Config({
@@ -956,6 +1235,50 @@ def test_SplitDimsLayer_simple_feat():
     numpy.testing.assert_almost_equal(out_v, in_v.reshape(out_v.shape))
 
 
+def test_SplitDimsLayer_simple_time():
+  n_batch, n_time, n_in = 7, 3, 20
+  config = Config({
+    "extern_data": {"data": {"dim": n_in}},
+    "debug_print_layer_output_template": True,
+  })
+  with make_scope() as session:
+    net = TFNetwork(config=config)
+    net.construct_from_dict({
+      "output": {"class": "split_dims", "axis": "t", "dims": (-1, 1)}})
+    assert_equal(
+      net.get_default_output_layer().output.get_dim_tag(1),
+      net.extern_data.get_default_input_data().get_dim_tag(1))
+    out_t = net.get_default_output_layer().output.placeholder
+    assert out_t.shape.as_list() == [None, None, 1, 20]
+    in_v = numpy.arange(0, n_batch * n_time * n_in).astype("float32").reshape((n_batch, n_time, n_in))
+    out_v = session.run(out_t, feed_dict={net.extern_data.data["data"].placeholder: in_v})
+    assert isinstance(out_v, numpy.ndarray)
+    assert out_v.shape == (n_batch, n_time, 1, n_in)
+    numpy.testing.assert_almost_equal(out_v, in_v.reshape(out_v.shape))
+
+
+def test_SplitDimsLayer_simple_time2():
+  n_batch, n_time, n_in = 7, 3, 20
+  config = Config({
+    "extern_data": {"data": {"dim": n_in}},
+    "debug_print_layer_output_template": True,
+  })
+  with make_scope() as session:
+    net = TFNetwork(config=config)
+    net.construct_from_dict({
+      "output": {"class": "split_dims", "axis": "t", "dims": (1, -1)}})
+    assert_equal(
+      net.get_default_output_layer().output.get_dim_tag(2),
+      net.extern_data.get_default_input_data().get_dim_tag(1))
+    out_t = net.get_default_output_layer().output.placeholder
+    assert out_t.shape.as_list() == [None, 1, None, 20]
+    in_v = numpy.arange(0, n_batch * n_time * n_in).astype("float32").reshape((n_batch, n_time, n_in))
+    out_v = session.run(out_t, feed_dict={net.extern_data.data["data"].placeholder: in_v})
+    assert isinstance(out_v, numpy.ndarray)
+    assert out_v.shape == (n_batch, 1, n_time, n_in)
+    numpy.testing.assert_almost_equal(out_v, in_v.reshape(out_v.shape))
+
+
 def test_SplitDimsLayer_resolve_dims():
   assert_equal(SplitDimsLayer._resolve_dims(old_dim=3 * 5, new_dims=(3, -1)), (3, 5))
   assert_equal(SplitDimsLayer._resolve_dims(old_dim=3 * 5, new_dims=(3, 5)), (3, 5))
@@ -965,15 +1288,25 @@ def test_SplitDimsLayer_resolve_dims():
   assert_equal(SplitDimsLayer._resolve_dims(old_dim=2 * 3 * 5, new_dims=(2, 3, -1)), (2, 3, 5))
   assert_equal(SplitDimsLayer._resolve_dims(old_dim=2 * 3 * 5, new_dims=(2, 3, -1, 1)), (2, 3, 5, 1))
 
+  assert_equal(SplitDimsLayer._resolve_dims(old_dim=3 * 5, new_dims=(3, -1), pad_to_multiples=True), (3, 5))
+  assert_equal(SplitDimsLayer._resolve_dims(old_dim=3 * 5 + 1, new_dims=(3, -1), pad_to_multiples=True), (3, 6))
+  assert_equal(SplitDimsLayer._resolve_dims(old_dim=2 * 3 * 5, new_dims=(2, 3, -1), pad_to_multiples=True), (2, 3, 5))
+  assert_equal(SplitDimsLayer._resolve_dims(old_dim=2 * 3 * 5, new_dims=(2, 3, -1, 1), pad_to_multiples=True), (2, 3, 5, 1))
+  assert_equal(SplitDimsLayer._resolve_dims(old_dim=2 * 3 * 5 + 2, new_dims=(2, 3, -1), pad_to_multiples=True), (2, 3, 6))
+  assert_equal(SplitDimsLayer._resolve_dims(old_dim=2 * 3 * 5 + 2, new_dims=(2, 3, -1, 1), pad_to_multiples=True), (2, 3, 6, 1))
 
-def _check_MergeDimsLayer(session, in_data_opts, in_static_shape, opts, out_data_shape, out_static_shape):
+
+def _check_MergeDimsLayer(session, in_data_opts, in_static_shape, opts, out_data_shape, out_static_shape,
+                          in_sizes=None, out_sizes=None):
   """
-  :param tf.Session session:
+  :param tf.compat.v1.Session session:
   :param dict[str] in_data_opts:
   :param tuple[int] in_static_shape:
   :param dict[str] opts: for MergeDimsLayer
   :param tuple[int|None] out_data_shape:
   :param tuple[int] out_static_shape:
+  :param dict[int,tuple[int]]|None in_sizes:
+  :param dict[int,tuple[int]]|None out_sizes:
   :rtype: MergeDimsLayer
   """
   net = TFNetwork(extern_data=ExternData())
@@ -981,18 +1314,34 @@ def _check_MergeDimsLayer(session, in_data_opts, in_static_shape, opts, out_data
   src = InternalLayer(name="src", network=net, out_type=in_data_opts)
   print("input:", src.output)
   src.output.placeholder = tf.constant(rnd.normal(size=in_static_shape).astype("float32"), dtype=tf.float32)
-  src.output.size_placeholder = {}  # not sure if enough...
+  src.output.size_placeholder = {}
+  if src.output.batch_dim_axis is not None:
+    n_batch = in_static_shape[src.output.batch_dim_axis]
+    for axis, dim in enumerate(src.output.batch_shape):
+      axis_wo_b = src.output.get_batch_axis_excluding_batch(axis)
+      if dim is None and axis_wo_b is not None:
+        if in_sizes and axis_wo_b in in_sizes:
+          src.output.size_placeholder[axis_wo_b] = tf.constant(in_sizes[axis_wo_b])
+        else:
+          src.output.size_placeholder[axis_wo_b] = tf.fill([n_batch], in_static_shape[axis])
+
   opts = opts.copy()
   print("opts:", opts)
   opts.update({"network": net, "name": "merge_dims_test", "sources": [src]})
   out_data = MergeDimsLayer.get_out_data_from_opts(**opts)
-  print("output:", out_data)
   out_data.sanity_check(ignore_placeholder=True)  # placeholder might be overwritten later
   assert_equal(out_data.shape, out_data_shape)
   layer = MergeDimsLayer(output=out_data, **opts)
   assert_equal(layer.output.shape, out_data_shape)
-  out_np = session.run(layer.output.placeholder)
+  out_np, size_placeholder = session.run([layer.output.placeholder, layer.output.size_placeholder])
+  print("output:", out_data)
   assert_equal(out_np.shape, out_static_shape)
+
+  if out_sizes:
+    assert_equal(sorted(size_placeholder.keys()), sorted(out_sizes))
+    for k in size_placeholder.keys():
+      numpy.testing.assert_array_equal(size_placeholder[k], out_sizes[k])
+
   return layer
 
 
@@ -1002,6 +1351,14 @@ def test_MergeDimsLayer_basic():
     _check_MergeDimsLayer(session, {"shape": (4, None, 7), "time_dim_axis": None}, (2, 4, 3, 7), {"axes": "static"}, (None, 4 * 7), (2, 3, 4 * 7))
     _check_MergeDimsLayer(session, {"shape": (4, None, 7), "time_dim_axis": 2}, (2, 4, 3, 7), {"axes": "static"}, (None, 4 * 7), (2, 3, 4 * 7))
     _check_MergeDimsLayer(session, {"shape": (1, None), "time_dim_axis": 2, "feature_dim_axis": 1}, (2, 1, 4), {"axes": "except_batch"}, (None,), (2, 4))
+
+
+def test_MergeDimsLayer_size_placeholder():
+  with make_scope() as session:
+    _check_MergeDimsLayer(
+      session,
+      {"shape": (None, 2), "time_dim_axis": 1, "feature_dim_axis": 2}, (3, 4, 2), {"axes": "except_batch"}, (None,), (3, 8),
+      in_sizes={0: (4, 2, 1)}, out_sizes={0: (8, 4, 2)})
 
 
 def test_MergeDimsLayer_batch_time_ext():
@@ -1033,7 +1390,7 @@ def test_MergeDimsLayer_batch_time_time_major_ext():
       {"shape": (None, 5, 3), "time_dim_axis": 0, "batch_dim_axis": 1}, (n_time, n_batch, 5, 3),
       {"axes": "BT"}, (5, 3), (n_time * n_batch, 5, 3))
     assert layer.output.batch_dim_axis == 0
-    assert layer.output.time_dim_axis == 1  # Note: This is currently the behavior, but maybe we change that.
+    assert layer.output.time_dim_axis is None  # Note: This behavior was changed.
 
 
 def test_MergeDimsLayer_except_time_ext():
@@ -1045,6 +1402,59 @@ def test_MergeDimsLayer_except_time_ext():
       {"shape": (3, None, 5), "time_dim_axis": 2}, (n_batch, 3, n_time, 5),
       {"axes": "except_time"}, (None, 15), (n_batch, n_time, 15))
     assert layer.output.batch_dim_axis == 0 and layer.output.time_dim_axis == 1
+
+
+def test_MergeDimsLayer_static_time():
+  with make_scope() as session:
+    n_batch = 11
+    layer = _check_MergeDimsLayer(
+      session,
+      {"shape": (3, 5), "time_dim_axis": 1}, (n_batch, 3, 5),
+      {"axes": "static"}, (15,), (n_batch, 15))
+    assert layer.output.batch_dim_axis == 0 and layer.output.feature_dim_axis == 1
+    assert layer.output.time_dim_axis is None
+
+
+def test_MergeDimsLayer_dim_tags():
+  n_batch = 3
+  with make_scope() as session:
+    net = TFNetwork(extern_data=ExternData())
+    rnd = numpy.random.RandomState(42)
+
+    src_data = Data("input", shape=(None, 1, 2, 1), feature_dim_axis=None)
+    input_static_shape = (n_batch, 7, 1, 2, 1)
+    src_data.placeholder = tf.constant(rnd.normal(size=input_static_shape).astype("float32"), dtype=tf.float32)
+    src_data.size_placeholder = {}
+    from returnn.tf.util.basic import DimensionTag
+    # map axis_wo_batch -> (tag description, dyn_size)
+    tag_names_with_dyn_size = {0: ("key-chunk", [4, 2, 3]), 1: ("key-window", [1, 1, 1]), 2: ("att-heads", [2, 2, 2])}
+    for axis_wo_batch, (description, dyn_size) in tag_names_with_dyn_size.items():
+      tag = DimensionTag(description=description, kind=DimensionTag.Types.Spatial)
+      dyn_size = tf.constant(dyn_size)
+      src_data.size_placeholder[axis_wo_batch] = dyn_size
+      tag.set_tag_on_size_tensor(dyn_size)
+    print('in data:', src_data)  # should be [B,T|'key-chunk',1|'key-window',2|'att-heads',1]
+    assert (
+      src_data.get_axis_by_tag_name('key-chunk') == 1 and src_data.get_axis_by_tag_name('key-window') == 2 and
+      src_data.get_axis_by_tag_name('att-heads') == 3)
+
+    merge_axes = ['stag:key-window', 'spatial:-1']
+    print('merge axes:', merge_axes)
+
+    src = InternalLayer(name="src", network=net, output=src_data)
+    opts = {"network": net, "name": "merge_dims_test", "sources": [src], "axes": merge_axes}
+    out_data = MergeDimsLayer.get_out_data_from_opts(**opts)
+    out_data.sanity_check(ignore_placeholder=True)  # placeholder might be overwritten later
+    print('template out data:', out_data)  # should be [B,T|'key-chunk',1|<anything>,2|'att-heads',1]
+    assert out_data.shape == src_data.shape[:-1]
+    assert out_data.get_axis_by_tag_name('key-chunk') == 1 and out_data.get_axis_by_tag_name('att-heads') == 3
+
+    layer = MergeDimsLayer(output=out_data, **opts)
+    layer.output.sanity_check()
+    out_data = layer.output
+    print('layer out data:', out_data)
+    assert out_data.shape == src_data.shape[:-1]
+    assert out_data.get_axis_by_tag_name('key-chunk') == 1 and out_data.get_axis_by_tag_name('att-heads') == 3
 
 
 def test_MergeDimsLayer_SplitBatchTimeLayer_time_major():
@@ -1140,6 +1550,37 @@ def test_MergeDimsLayer_simple_feat():
     numpy.testing.assert_almost_equal(out_v, in_v.reshape(out_v.shape))
 
 
+def test_FlattenBatchLayer():
+  from returnn.tf.util.data import BatchInfo
+  n_batch, n_time, n_in = 3, 4, 2
+  config = Config({
+    "extern_data": {"data": {"dim": n_in, "dtype": "int32"}},
+    "debug_print_layer_output_template": True,
+  })
+  with make_scope() as session:
+    net = TFNetwork(config=config)
+    net.construct_from_dict({
+      "output": {"class": "flatten_batch", "batch_major": False}})
+    in_data = net.extern_data.data["data"]
+    out_data = net.get_default_output_layer().output
+    assert out_data.batch_shape == (None, n_in) and not out_data.size_placeholder
+    assert len(out_data.batch.virtual_dims) == 2
+    batch_flat_dim0, batch_flat_dim1 = out_data.batch.virtual_dims
+    assert isinstance(batch_flat_dim0, BatchInfo.PackedDim)
+    assert isinstance(batch_flat_dim1, BatchInfo.GlobalBatchDim)
+    assert batch_flat_dim0.sizes is in_data.size_placeholder[0]
+    out_t = net.get_default_output_layer().output.placeholder
+    assert out_t.shape.as_list() == [None, n_in]
+    in_v = numpy.arange(0, n_batch * n_time * n_in).reshape((n_time, n_batch, n_in)).transpose(1, 0, 2)
+    in_seq_lens = [4, 3, 2]
+    out_v = session.run(out_t, feed_dict={
+      in_data.placeholder: in_v,
+      in_data.size_placeholder[0]: in_seq_lens})
+    assert isinstance(out_v, numpy.ndarray)
+    assert out_v.shape == (sum(in_seq_lens), n_in)
+    assert_equal(out_v.tolist(), [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15], [18, 19]])
+
+
 def test_SwitchLayer_const_no_time():
   config = Config({
     "extern_data": {
@@ -1184,6 +1625,46 @@ def test_SwitchLayer_const():
     print(out)
 
 
+def test_SwitchLayer_masking():
+  config = Config({
+    "extern_data": {
+      "data": {"dim": 3, "sparse": False},
+    },
+    "debug_print_layer_output_template": True,
+  })
+  with make_scope() as session:
+    net = TFNetwork(config=config, train_flag=True)
+    net.construct_from_dict({
+      "projected": {"class": "gather", "from": "data", "axis": "F", "position": 0}, # (B,T)
+      "mask": {"class": "compare", "from": "projected", "value": 0, "kind": "greater"},  # (B,T)
+      "switch": {
+        "class": "switch", "condition": "mask", "true_from": "data", "false_from": float("-inf")
+        },
+      "output": {"class": "copy", "from": "switch"}})
+    net.print_network_info()
+    feed_dict = make_feed_dict(net.extern_data.data.values())
+    out = session.run(net.get_default_output_layer().output.placeholder, feed_dict=feed_dict)
+    print(out)
+
+
+def test_SwitchLayer_template_const_from():
+  net = TFNetwork(extern_data=ExternData())
+  # [T]
+  condition = InternalLayer(network=net, name="condition", output=Data(
+    "condition_output", batch_dim_axis=None, time_dim_axis=0, feature_dim_axis=None, shape=(None,)))
+  true_from = 42
+  # [B,F|2,T]
+  false_from = InternalLayer(network=net, name="false_from", output=Data(
+    "false_from_output", batch_dim_axis=0, time_dim_axis=2, feature_dim_axis=1, shape=(2, None), dim=2))
+
+  # should be [B,F|2,T]
+  switch = SwitchLayer.get_out_data_from_opts('switch', condition=condition, true_from=true_from,
+    false_from=false_from)
+  assert switch.batch_ndim == 3
+  assert switch.batch_dim_axis == 0 and switch.time_dim_axis == 2 and switch.feature_dim_axis == 1
+  assert switch.dim == 2
+
+
 def test_CondLayer_subnetwork_train():
   n_batch, n_time, n_in, n_out = 3, 7, 11, 13
   config = Config({
@@ -1214,12 +1695,19 @@ def test_CondLayer_subnetwork_train():
         },
       "output": {"class": "softmax", "from": "cond", "loss": "ce", "target": "classes"}})
     net.print_network_info()
+    cond_layer = net.get_layer("cond")
+    assert isinstance(cond_layer, CondLayer)
+    assert not tf_util.has_control_flow_context(cond_layer.output.placeholder)
+    cond_true_layer = cond_layer.true_layer
+    assert isinstance(cond_true_layer, SubnetworkLayer)
+    # Check whether the execution of the true branch is actually conditionally.
+    assert tf_util.has_control_flow_context(cond_true_layer.output.placeholder)
     trainable_vars = net.get_trainable_params()
     print("Trainable vars:")
     pprint(trainable_vars)
     cond_var = net.layers["cond"].params["lin/W"]
     assert cond_var in trainable_vars
-    from TFUpdater import Updater
+    from returnn.tf.updater import Updater
     updater = Updater(config=config, network=net, initial_learning_rate=0.1)
     updater.set_trainable_vars(trainable_vars)
     updater.init_optimizer_vars(session)
@@ -1262,7 +1750,7 @@ def test_CondLayer_subnetwork_train():
       assert loss is not None and loss < initial_loss and numpy.isfinite(initial_loss)
     except tf.errors.OpError as exc:
       print("TF exception:", type(exc).__name__, ":", exc)
-      from TFNetwork import help_on_tf_exception
+      from returnn.tf.network import help_on_tf_exception
       help_on_tf_exception(session=session, exception=exc, fetches=fetches, feed_dict=feed_dict)
       raise
 
@@ -1295,7 +1783,7 @@ def test_ScatterNdLayer_RangeLayer():
     assert out_layer.output.feature_dim_axis_or_unspecified is NotSpecified and out_layer.output.feature_dim_axis == 2
     assert out_layer.output.time_dim_axis == 1
 
-    session.run(tf.variables_initializer(tf.global_variables() + [network.global_train_step]))
+    session.run(tf_compat.v1.variables_initializer(tf_compat.v1.global_variables() + [network.global_train_step]))
     info, out = session.run(
       (fetches, out_layer.output.placeholder),
       feed_dict={
@@ -1304,6 +1792,94 @@ def test_ScatterNdLayer_RangeLayer():
       })
     print(info)
     print(out)  # random...
+
+
+def _run_repeat_layer(session, net, input_data_layer):
+  repetitions_data_layer = InternalLayer(
+    name="repetitions", network=net,
+    out_type={'shape': (None,), 'feature_dim_axis': None, 'dtype': 'int32'})
+  repetitions_data_layer.output.placeholder = tf.constant(
+    [[1, 3, 2, 1, 3, 4, 1, 1, 2, 1],
+     [3, 2, 1, 3, 0, 1, 1, 0, 0, 0]], dtype="int32")  # [B, T] (sparse)
+  repetitions_data_layer.output.size_placeholder = {0: tf.constant([10, 7], dtype="int32")}  # [B]
+
+  opts = {
+    'network': net, 'name': 'repeat_layer_test', 'sources': [input_data_layer],
+    'repetitions': repetitions_data_layer, 'axis': 'T'}
+  out_data = RepeatLayer.get_out_data_from_opts(**opts)
+  out_data.sanity_check()
+  print(out_data)
+  repeat_layer = RepeatLayer(output=out_data, **opts)
+  print(repeat_layer.output)
+
+  output, size_placeholder = session.run([repeat_layer.output.placeholder, repeat_layer.output.size_placeholder])
+  assert numpy.all(numpy.equal(size_placeholder[0], numpy.asarray([19, 11])))
+  assert numpy.all(numpy.equal(output.shape, numpy.asarray([2, 19, 5])))
+  # the 6 last positions of the second sequence need to be padded with zeros
+  assert numpy.all(numpy.equal(output[1, 11:], 0))
+  assert out_data.shape == (None, 5)
+  assert out_data.batch_dim_axis == 0
+  assert out_data.time_dim_axis == 1
+
+
+def test_RepeatLayerBTF():
+  with make_scope() as session:
+    net = TFNetwork(extern_data=ExternData())
+    input_data_layer = InternalLayer(name="src", network=net, out_type={'shape': (None, 5), 'dim': 5})
+    input_data_layer.output.size_placeholder = {0: tf.constant([10, 7])}  # [B]
+    input_data_layer.output.placeholder = tf_compat.v1.random_uniform((2, 10, 5))  # [B, T, F]
+
+    _run_repeat_layer(session, net, input_data_layer)
+
+
+def test_RepeatLayerTBF():
+  with make_scope() as session:
+    net = TFNetwork(extern_data=ExternData())
+    input_data_layer = InternalLayer(
+      name="src", network=net,
+      out_type={'shape': (None, 5), 'dim': 5, 'batch_dim_axis': 1, 'time_dim_axis': 0})
+    input_data_layer.output.size_placeholder = {0: tf.constant([10, 7])}  # [B]
+    input_data_layer.output.placeholder = tf_compat.v1.random_uniform((10, 2, 5))  # [T, B, F]
+
+    _run_repeat_layer(session, net, input_data_layer)
+
+
+def test_RepeatLayerBFT():
+  with make_scope() as session:
+    net = TFNetwork(extern_data=ExternData())
+    input_data_layer = InternalLayer(
+      name="src", network=net,
+      out_type={'shape': (5, None), 'dim': 5, 'time_dim_axis': 2, 'feature_dim_axis': 1})
+    input_data_layer.output.size_placeholder = {1: tf.constant([10, 7])}  # [B]
+    input_data_layer.output.placeholder = tf_compat.v1.random_uniform((2, 5, 10))  # [B, F, T]
+
+    _run_repeat_layer(session, net, input_data_layer)
+
+
+def test_TileLayer():
+  with make_scope() as session:
+    n_out = 5
+    config = Config({
+      "debug_print_layer_output_template": True,
+      "extern_data": {
+        "data": {"dim": n_out},
+      }})
+    net = TFNetwork(config=config, train_flag=True)
+    net.construct_from_dict({
+      "output": {"class": "tile", "multiples": {"F": 3}, "from": ["data"]}
+    })
+    session.run(tf_compat.v1.global_variables_initializer())
+    out = net.layers["output"].output.placeholder
+    n_batch = 3
+    max_seq_len = 10
+    feed = make_feed_dict(net.extern_data.data.values(), n_batch=n_batch, n_time=max_seq_len, same_time=True)
+    v = session.run(out, feed_dict=feed)
+    input_len = feed[net.extern_data.data["data"].size_placeholder[0]]
+    input_data = feed[net.extern_data.data["data"].placeholder]
+
+    ref = numpy.tile(input_data, [1, 1, 3])
+
+    numpy.testing.assert_allclose(ref, v, rtol=1e-5)
 
 
 def test_ScatterNdLayer_RangeLayer_RangeInAxisLayer():
@@ -1333,7 +1909,7 @@ def test_ScatterNdLayer_RangeLayer_RangeInAxisLayer():
     assert out_layer.output.feature_dim_axis_or_unspecified is NotSpecified and out_layer.output.feature_dim_axis == 3
     assert out_layer.output.time_dim_axis == 0
 
-    session.run(tf.variables_initializer(tf.global_variables() + [network.global_train_step]))
+    session.run(tf_compat.v1.variables_initializer(tf_compat.v1.global_variables() + [network.global_train_step]))
     info, out = session.run(
       (fetches, out_layer.output.placeholder),
       feed_dict={
@@ -1389,6 +1965,37 @@ def test_ConvLayer_get_valid_out_dim():
   assert_equal(ConvLayer.calc_out_dim(in_dim=41, stride=1, filter_size=2, padding="valid"), 40)
   assert_equal(ConvLayer.calc_out_dim(in_dim=40, stride=2, filter_size=2, padding="valid"), 20)
   assert_equal(ConvLayer.calc_out_dim(in_dim=2, stride=1, filter_size=3, padding="valid"), 0)
+
+
+def test_RandIntLayer():
+  with make_scope() as session:
+    from returnn.tf.util.data import DimensionTag
+    n_out = 5
+    config = Config({
+      "debug_print_layer_output_template": True,
+      "extern_data": {
+        "data": {"dim": n_out}}
+    })
+    net = TFNetwork(config=config, train_flag=True)
+    n_batch = 3
+    max_seq_len = 10
+    feed = make_feed_dict(net.extern_data.data.values(), n_batch=n_batch, n_time=max_seq_len, same_time=True)
+    size_placeholder = net.extern_data.data["data"].size_placeholder[0]
+    input_len = feed[size_placeholder]
+    sz = (
+      DimensionTag(description="feature", kind=DimensionTag.Types.Feature, dimension=5),
+      DimensionTag(kind=DimensionTag.Types.Batch),
+      net.extern_data.data["data"].get_size_dim_tag(0),
+      3,
+    )
+    net.construct_from_dict({
+      "output": {"class": "rand_int", "shape": sz, "minval": 3, "maxval": 10, "seed": 42}
+    })
+    session.run(tf_compat.v1.global_variables_initializer())
+    out = net.layers["output"].output.placeholder
+    v = session.run(out, feed_dict=feed)
+
+    assert_equal(v.shape, (5, n_batch, max(input_len), 3))
 
 
 def test_untrainable_params():
@@ -1543,7 +2150,7 @@ def test_reuse_params_map_custom_dep_loop():
   })
   with make_scope() as session:
     print("Construct for training")
-    from TFNetworkRecLayer import RecLayer, _SubnetworkRecCell
+    from returnn.tf.layers.rec import RecLayer, _SubnetworkRecCell
     train_net = TFNetwork(config=config, train_flag=True)
     train_net.construct_from_dict(config.typed_dict["network"])
     train_rec_layer = train_net.layers["output"]
@@ -1586,7 +2193,7 @@ def test_SliceLayer_NCHW():
   with make_scope() as session:
     import numpy as np
     net = TFNetwork(extern_data=ExternData())
-    with tf.variable_scope("src_nchw"):
+    with tf_compat.v1.variable_scope("src_nchw"):
       src_nchw = InternalLayer(name="src_nchw", network=net, out_type={"dim": 16,
                                                                        "shape": (16, None, 16),
                                                                        "batch_dim_axis": 0,
@@ -1594,9 +2201,9 @@ def test_SliceLayer_NCHW():
                                                                        "feature_dim_axis": 1,
                                                                        "sparse": False
                                                                        })
-      src_nchw.output.placeholder = tf.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
-      src_nchw.output.size_placeholder = {1: tf.placeholder(shape=(None,), dtype=tf.int32)}
-    with tf.variable_scope("src_nchw_feature_unspecified"):
+      src_nchw.output.placeholder = tf_compat.v1.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
+      src_nchw.output.size_placeholder = {1: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
+    with tf_compat.v1.variable_scope("src_nchw_feature_unspecified"):
       src_nchw_no_f = InternalLayer(name="src_nchw_feature_unspecified", network=net, out_type={"dim": 16,
                                                                                                 "shape": (16, None, 16),
                                                                                                 "batch_dim_axis": 0,
@@ -1604,14 +2211,14 @@ def test_SliceLayer_NCHW():
                                                                                                 "feature_dim_axis": NotSpecified,
                                                                                                 "sparse": False
                                                                                                 })
-      src_nchw_no_f.output.placeholder = tf.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
-      src_nchw_no_f.output.size_placeholder = {1: tf.placeholder(shape=(None,), dtype=tf.int32)}
-    with tf.variable_scope("slice1"):
+      src_nchw_no_f.output.placeholder = tf_compat.v1.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
+      src_nchw_no_f.output.size_placeholder = {1: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
+    with tf_compat.v1.variable_scope("slice1"):
       slice1 = SliceLayer(
         name="slice1", network=net, axis="f", slice_step=2, sources=[src_nchw],
         output=SliceLayer.get_out_data_from_opts(name="slice1", axis="f", slice_step=2,
                                                  sources=[src_nchw]))
-    with tf.variable_scope("slice2"):
+    with tf_compat.v1.variable_scope("slice2"):
       slice2 = SliceLayer(
         name="slice2", network=net, axis="f", slice_step=2, sources=[src_nchw_no_f],
         output=SliceLayer.get_out_data_from_opts(name="slice2", axis="f", slice_step=2,
@@ -1626,6 +2233,109 @@ def test_SliceLayer_NCHW():
     assert slice1.output.dim == 8 and slice1.output.feature_dim_axis == 1
     assert out2.shape == (10, 16, 11, 8)
     assert slice2.output.dim == 8 and slice2.output.feature_dim_axis == 3
+
+
+def test_GatherLayer():
+  with make_scope() as session:
+    import numpy as np
+    net = TFNetwork(extern_data=ExternData())
+    batch_dim, gather_dim, time_dim, feature_dim1, feature_dim2 = 3, 4, 2, 1, 2
+    # [B, D, T, F1]
+    values = InternalLayer(
+      name="values", network=net,
+      out_type={"batch_dim_axis": 0, "time_dim_axis": 2, "feature_dim_axis": 3,
+        "shape": [gather_dim, None, feature_dim1], "sparse": False})
+    # [B, T, F2]
+    position = InternalLayer(
+      name="position", network=net,
+      out_type={"batch_dim_axis": 0, "time_dim_axis": 1, "shape": [None, feature_dim2],
+        "sparse": True, "dim": gather_dim})
+
+    random = np.random.RandomState(42)
+    values_seqs = random.rand(batch_dim, gather_dim, time_dim, feature_dim1).astype('float32')
+    seq_lens = random.randint(1, time_dim, size=[batch_dim])
+    seq_lens_tensor = tf.constant(seq_lens, dtype=tf.int32)
+    values.output.placeholder = tf.constant(values_seqs, dtype=tf.float32)
+    values.output.size_placeholder = {1: seq_lens_tensor}
+    position_seqs = random.randint(low=0, high=gather_dim, size=[batch_dim, time_dim, feature_dim2])
+    position.output.placeholder = tf.constant(position_seqs, dtype=tf.int32)
+    position.output.size_placeholder = {0: seq_lens_tensor}
+    position.output.sanity_check()
+    values.output.sanity_check()
+
+    # should become [B, T, F2, F1]
+    layer = GatherLayer(
+      name="gather", network=net,
+      sources=[values], position=position, axis="static:0",
+      output=GatherLayer.get_out_data_from_opts(
+        name="gather", sources=[values], position=position, axis="static:0"))
+    layer.output.sanity_check()
+    out_seqs, size = session.run([layer.output.placeholder, layer.output.size_placeholder])
+    assert isinstance(out_seqs, numpy.ndarray)
+
+    # test shapes
+    print('shapes: values', values.output, 'position', position.output, 'output', layer.output)
+    assert layer.output.batch_dim_axis == 0 and layer.output.time_dim_axis == 1
+    assert layer.output.batch_shape == (None, None, feature_dim2, feature_dim1)
+    assert np.shape(out_seqs) == (batch_dim, time_dim, feature_dim2, feature_dim1)
+    assert layer.output.dtype == values.output.dtype
+    assert np.array_equal(size[0], seq_lens)
+
+    print('values [B, D, T, F1]:', values_seqs)
+    print('position [B, T, F2]:', position_seqs)
+    print('produced output [B, T, F2, F1]:', out_seqs)
+
+    # test values
+    for b in range(batch_dim):
+      for t in range(seq_lens[b]):
+        for f2 in range(feature_dim2):
+          for f1 in range(feature_dim1):
+            np.testing.assert_almost_equal(out_seqs[b, t, f2, f1], values_seqs[b, position_seqs[b, t, f2], t, f1])
+
+
+def test_GatherLayer_constant_position():
+  with make_scope() as session:
+    import numpy as np
+    net = TFNetwork(extern_data=ExternData())
+    batch_dim, gather_dim, feature_dim1, feature_dim2 = 3, 4, 1, 2
+    # [B, F1, D, F2]
+    values = InternalLayer(
+      name="values", network=net,
+      out_type={"batch_dim_axis": 0, "feature_dim_axis": 3, "time_dim_axis": None,
+        "shape": [feature_dim1, gather_dim, feature_dim2]})
+    position = 3
+
+    random = np.random.RandomState(42)
+    values_seqs = random.rand(batch_dim, feature_dim1, gather_dim, feature_dim2).astype('float32')
+    values.output.placeholder = tf.constant(values_seqs, dtype=tf.float32)
+    values.output.sanity_check()
+
+    # should become [B, F1, F2]
+    layer = GatherLayer(
+      name="gather", network=net,
+      sources=[values], position=position, axis="static:-2",
+      output=GatherLayer.get_out_data_from_opts(
+        name="gather", sources=[values], position=position, axis="static:-2"))
+    layer.output.sanity_check()
+    out_seqs = session.run(layer.output.placeholder)
+    assert isinstance(out_seqs, numpy.ndarray)
+
+    # test shapes
+    print('shapes: values', values.output, 'position', position, 'output', layer.output)
+    assert layer.output.batch_dim_axis == 0 and layer.output.feature_dim_axis == 2
+    assert layer.output.batch_shape == (None, feature_dim1, feature_dim2)
+    assert np.shape(out_seqs) == (batch_dim, feature_dim1, feature_dim2)
+    assert layer.output.dtype == values.output.dtype
+
+    print('values [B, F1, D, F2]:', values_seqs)
+    print('position:', position)
+    print('produced output [B, F1, F2]:', out_seqs)
+
+    # test values
+    for b in range(batch_dim):
+      for f1 in range(feature_dim1):
+        for f2 in range(feature_dim2):
+          np.testing.assert_almost_equal(out_seqs[b, f1, f2], values_seqs[b, f1, position, f2])
 
 
 def test_SliceNdLayer():
@@ -1821,7 +2531,7 @@ def test_conv_layer_NCHW():
   with make_scope() as session:
     import numpy as np
     net = TFNetwork(extern_data=ExternData())
-    with tf.variable_scope("src_nhwc"):
+    with tf_compat.v1.variable_scope("src_nhwc"):
       src_nhwc = InternalLayer(name="src_nhwc", network=net, out_type={"dim": 16,
                                                                        "shape": (None, 16, 16),
                                                                        "batch_dim_axis": 0,
@@ -1829,9 +2539,9 @@ def test_conv_layer_NCHW():
                                                                        "feature_dim_axis": 3,
                                                                        "sparse": False
                                                                        })
-      src_nhwc.output.placeholder = tf.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
-      src_nhwc.output.size_placeholder = {0: tf.placeholder(shape=(None,), dtype=tf.int32)}
-    with tf.variable_scope("src_nchw"):
+      src_nhwc.output.placeholder = tf_compat.v1.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
+      src_nhwc.output.size_placeholder = {0: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
+    with tf_compat.v1.variable_scope("src_nchw"):
       src_nchw = InternalLayer(name="src_nchw", network=net, out_type={"dim": 16,
                                                                        "shape": (16, None, 16),
                                                                        "batch_dim_axis": 0,
@@ -1839,15 +2549,15 @@ def test_conv_layer_NCHW():
                                                                        "feature_dim_axis": 1,
                                                                        "sparse": False
                                                                        })
-      src_nchw.output.placeholder = tf.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
-      src_nchw.output.size_placeholder = {1: tf.placeholder(shape=(None,), dtype=tf.int32)}
+      src_nchw.output.placeholder = tf_compat.v1.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
+      src_nchw.output.size_placeholder = {1: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
 
     filters = 64
     filter_size = (5, 5)
     strides = (1, 2)
     padding = "VALID"
 
-    with tf.variable_scope("conv_nhwc_from_nhwc"):
+    with tf_compat.v1.variable_scope("conv_nhwc_from_nhwc"):
       conv_nhwc_from_nhwc = ConvLayer(
         name="conv_nhwc_from_nhwc", network=net, n_out=filters, filter_size=filter_size,
         padding=padding, strides=strides, auto_use_channel_first=False, sources=[src_nhwc],
@@ -1855,7 +2565,7 @@ def test_conv_layer_NCHW():
                                                 filter_size=filter_size, padding=padding,
                                                 auto_use_channel_first=False,
                                                 network=net, sources=[src_nhwc]))
-    with tf.variable_scope("conv_nchw_from_nhwc"):
+    with tf_compat.v1.variable_scope("conv_nchw_from_nhwc"):
       conv_nchw_from_nhwc = ConvLayer(
         name="conv_nchw_from_nhwc", network=net, n_out=filters, filter_size=filter_size,
         padding=padding, strides=strides, auto_use_channel_first=True, sources=[src_nhwc],
@@ -1863,7 +2573,7 @@ def test_conv_layer_NCHW():
                                                 filter_size=filter_size, padding=padding,
                                                 auto_use_channel_first=True,
                                                 network=net, sources=[src_nhwc]))
-    with tf.variable_scope("conv_nchw_from_nchw"):
+    with tf_compat.v1.variable_scope("conv_nchw_from_nchw"):
       conv_nchw_from_nchw = ConvLayer(
         name="conv_nchw_from_nchw", network=net, n_out=filters, filter_size=filter_size,
         padding=padding, strides=strides, auto_use_channel_first=True, sources=[src_nchw],
@@ -1871,7 +2581,7 @@ def test_conv_layer_NCHW():
                                                 filter_size=filter_size, padding=padding,
                                                 auto_use_channel_first=True,
                                                 network=net, sources=[src_nchw]))
-    tf.global_variables_initializer().run()
+    tf_compat.v1.global_variables_initializer().run()
     out, seq_lens = session.run([conv_nhwc_from_nhwc.output.placeholder,
                                  conv_nhwc_from_nhwc.output.size_placeholder[0]],
                                 feed_dict={src_nhwc.output.placeholder: np.random.rand(10, 10, 16, 16),
@@ -1880,7 +2590,7 @@ def test_conv_layer_NCHW():
     print(out.shape)
     assert_equal(out.shape, (10, 6, 6, 64))
     print(seq_lens)
-    time_dim_axis = 1 if TFUtil.is_gpu_available() else 0
+    time_dim_axis = 1 if tf_util.is_gpu_available() else 0
     out, seq_lens = session.run([conv_nchw_from_nhwc.output.placeholder,
                                  conv_nchw_from_nhwc.output.size_placeholder[time_dim_axis]],
                                 feed_dict={src_nhwc.output.placeholder: np.random.rand(10, 10, 16, 16),
@@ -1892,7 +2602,7 @@ def test_conv_layer_NCHW():
     else:
       assert_equal(out.shape, (10, 6, 6, 64))
     print(seq_lens)
-    if TFUtil.is_gpu_available():
+    if tf_util.is_gpu_available():
       out, seq_lens = session.run([conv_nchw_from_nchw.output.placeholder,
                                    conv_nchw_from_nchw.output.size_placeholder[1]],
                                   feed_dict={src_nchw.output.placeholder: np.random.rand(10, 16, 10, 16),
@@ -1907,7 +2617,7 @@ def test_pool_layer_NCHW():
   with make_scope() as session:
     import numpy as np
     net = TFNetwork(extern_data=ExternData())
-    with tf.variable_scope("src_nhwc"):
+    with tf_compat.v1.variable_scope("src_nhwc"):
       src_nhwc = InternalLayer(name="src_nhwc", network=net, out_type={"dim": 16,
                                                                        "shape": (None, 16, 16),
                                                                        "batch_dim_axis": 0,
@@ -1915,9 +2625,9 @@ def test_pool_layer_NCHW():
                                                                        "feature_dim_axis": 3,
                                                                        "sparse": False
                                                                        })
-      src_nhwc.output.placeholder = tf.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
-      src_nhwc.output.size_placeholder = {0: tf.placeholder(shape=(None,), dtype=tf.int32)}
-    with tf.variable_scope("src_nchw"):
+      src_nhwc.output.placeholder = tf_compat.v1.placeholder(shape=(None, None, 16, 16), dtype=tf.float32)
+      src_nhwc.output.size_placeholder = {0: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
+    with tf_compat.v1.variable_scope("src_nchw"):
       src_nchw = InternalLayer(name="src_nchw", network=net, out_type={"dim": 16,
                                                                        "shape": (16, None, 16),
                                                                        "batch_dim_axis": 0,
@@ -1925,14 +2635,14 @@ def test_pool_layer_NCHW():
                                                                        "feature_dim_axis": 1,
                                                                        "sparse": False
                                                                        })
-      src_nchw.output.placeholder = tf.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
-      src_nchw.output.size_placeholder = {1: tf.placeholder(shape=(None,), dtype=tf.int32)}
+      src_nchw.output.placeholder = tf_compat.v1.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
+      src_nchw.output.size_placeholder = {1: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
 
     pool_size = (5, 5)
     strides = (1, 2)
     padding = "VALID"
 
-    with tf.variable_scope("pool_nhwc_from_nhwc"):
+    with tf_compat.v1.variable_scope("pool_nhwc_from_nhwc"):
       pool_nhwc_from_nhwc = PoolLayer(
         name="pool_nhwc_from_nhwc", network=net, mode="max", pool_size=pool_size,
         padding=padding, strides=strides, use_channel_first=False, sources=[src_nhwc],
@@ -1940,7 +2650,7 @@ def test_pool_layer_NCHW():
                                                 pool_size=pool_size, padding=padding,
                                                 use_channel_first=False,
                                                 network=net, sources=[src_nhwc]))
-    with tf.variable_scope("pool_nchw_from_nhwc"):
+    with tf_compat.v1.variable_scope("pool_nchw_from_nhwc"):
       pool_nchw_from_nhwc = PoolLayer(
         name="pool_nchw_from_nhwc", network=net, mode="max", pool_size=pool_size,
         padding=padding, strides=strides, use_channel_first=True, sources=[src_nhwc],
@@ -1948,7 +2658,7 @@ def test_pool_layer_NCHW():
                                                 pool_size=pool_size, padding=padding,
                                                 use_channel_first=True,
                                                 network=net, sources=[src_nhwc]))
-    with tf.variable_scope("pool_nchw_from_nchw"):
+    with tf_compat.v1.variable_scope("pool_nchw_from_nchw"):
       pool_nchw_from_nchw = PoolLayer(
         name="pool_nchw_from_nchw", network=net, mode="max", pool_size=pool_size,
         padding=padding, strides=strides, use_channel_first=True, sources=[src_nchw],
@@ -1956,7 +2666,7 @@ def test_pool_layer_NCHW():
                                                 pool_size=pool_size, padding=padding,
                                                 use_channel_first=True,
                                                 network=net, sources=[src_nchw]))
-    with tf.variable_scope("pool_nhwc_from_nchw"):
+    with tf_compat.v1.variable_scope("pool_nhwc_from_nchw"):
       pool_nhwc_from_nchw = PoolLayer(
         name="pool_nhwc_from_nchw", network=net, mode="max", pool_size=pool_size,
         padding=padding, strides=strides, use_channel_first=False, sources=[src_nchw],
@@ -1964,7 +2674,7 @@ def test_pool_layer_NCHW():
                                                 pool_size=pool_size, padding=padding,
                                                 use_channel_first=False,
                                                 network=net, sources=[src_nchw]))
-    tf.global_variables_initializer().run()
+    tf_compat.v1.global_variables_initializer().run()
     out, seq_lens = session.run([pool_nhwc_from_nhwc.output.placeholder,
                                  pool_nhwc_from_nhwc.output.size_placeholder[0]],
                                 feed_dict={src_nhwc.output.placeholder: np.random.rand(10, 11, 16, 16),
@@ -1973,7 +2683,7 @@ def test_pool_layer_NCHW():
     print(out.shape)
     assert_equal(out.shape, (10, 7, 6, 16))
     print(seq_lens)
-    time_dim_axis = 1 if TFUtil.is_gpu_available() else 0
+    time_dim_axis = 1 if tf_util.is_gpu_available() else 0
     out, seq_lens = session.run([pool_nchw_from_nhwc.output.placeholder,
                                  pool_nchw_from_nhwc.output.size_placeholder[time_dim_axis]],
                                 feed_dict={src_nhwc.output.placeholder: np.random.rand(10, 11, 16, 16),
@@ -1985,7 +2695,7 @@ def test_pool_layer_NCHW():
     else:
       assert_equal(out.shape, (10, 7, 6, 16))
     print(seq_lens)
-    if TFUtil.is_gpu_available():
+    if tf_util.is_gpu_available():
       out, seq_lens = session.run([pool_nchw_from_nchw.output.placeholder,
                                    pool_nchw_from_nchw.output.size_placeholder[1]],
                                   feed_dict={src_nchw.output.placeholder: np.random.rand(10, 16, 11, 16),
@@ -2008,7 +2718,7 @@ def test_ReduceLayer_NCHW():
   with make_scope() as session:
     import numpy as np
     net = TFNetwork(extern_data=ExternData())
-    with tf.variable_scope("src_nchw"):
+    with tf_compat.v1.variable_scope("src_nchw"):
       src_nchw = InternalLayer(name="src_nchw", network=net, out_type={"dim": 16,
                                                                        "shape": (16, None, 16),
                                                                        "batch_dim_axis": 0,
@@ -2016,14 +2726,14 @@ def test_ReduceLayer_NCHW():
                                                                        "feature_dim_axis": 1,
                                                                        "sparse": False
                                                                        })
-      src_nchw.output.placeholder = tf.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
-      src_nchw.output.size_placeholder = {1: tf.placeholder(shape=(None,), dtype=tf.int32)}
-    with tf.variable_scope("reduce1"):
+      src_nchw.output.placeholder = tf_compat.v1.placeholder(shape=(None, 16, None, 16), dtype=tf.float32)
+      src_nchw.output.size_placeholder = {1: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
+    with tf_compat.v1.variable_scope("reduce1"):
       reduce1 = ReduceLayer(
         name="reduce1", network=net, mode="max", axis="f", sources=[src_nchw],
         output=ReduceLayer.get_out_data_from_opts(name="reduce1", mode="max", axis="f",
                                                   sources=[src_nchw]))
-    with tf.variable_scope("reduce2"):
+    with tf_compat.v1.variable_scope("reduce2"):
       reduce2 = ReduceLayer(
         name="reduce2", network=net, mode="max", axis="b", sources=[src_nchw],
         output=ReduceLayer.get_out_data_from_opts(name="reduce2", mode="max", axis="b",
@@ -2042,7 +2752,7 @@ def test_Loss_NCHW():
   with make_scope() as session:
     import numpy as np
     net = TFNetwork(extern_data=ExternData())
-    with tf.variable_scope("src_nchw"):
+    with tf_compat.v1.variable_scope("src_nchw"):
       src_nchw = InternalLayer(name="src_nchw", network=net, out_type={"dim": 16,
                                                                        "shape": (16, None),
                                                                        "batch_dim_axis": 0,
@@ -2050,25 +2760,28 @@ def test_Loss_NCHW():
                                                                        "feature_dim_axis": 1,
                                                                        "sparse": False
                                                                        })
-      src_nchw.output.placeholder = tf.placeholder(shape=(None, 16, None), dtype=tf.float32)
-      src_nchw.output.size_placeholder = {1: tf.placeholder(shape=(None,), dtype=tf.int32)}
+      src_nchw.output.placeholder = tf_compat.v1.placeholder(shape=(None, 16, None), dtype=tf.float32)
+      src_nchw.output.size_placeholder = {1: tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)}
 
-    with tf.variable_scope("activation"):
-      activation = ActivationLayer(name="activation", activation="softmax", network=net, sources=[src_nchw])
+    with tf_compat.v1.variable_scope("activation"):
+      activation = ActivationLayer(
+        name="activation", activation="softmax", network=net, sources=[src_nchw],
+        output=ActivationLayer.get_out_data_from_opts(name="activation", activation="softmax", network=net,
+                                                      sources=[src_nchw]))
 
-    target_placeholder = tf.placeholder(shape=(None, None, 16), dtype=tf.float32)
-    target_size_placeholder = tf.placeholder(shape=(None,), dtype=tf.int32)
+    target_placeholder = tf_compat.v1.placeholder(shape=(None, None, 16), dtype=tf.float32)
+    target_size_placeholder = tf_compat.v1.placeholder(shape=(None,), dtype=tf.int32)
     target_data = Data(name="target", shape=(None, 16), placeholder=target_placeholder,
                        size_placeholder={0: target_size_placeholder},
                        time_dim_axis=1, feature_dim_axis=2)
 
-    with tf.variable_scope("loss"):
+    with tf_compat.v1.variable_scope("loss"):
       loss = CrossEntropyLoss(base_network=net)
       loss.init(output=activation.output, output_with_activation=activation.output_before_activation,
                 target=target_data, layer=activation)
 
     random_input = np.random.rand(10, 16, 32)
-    loss_out, out_flat = session.run([loss.get_value(), loss.output_before_softmax_flat],
+    loss_out, out_flat = session.run([loss.get_value(), loss.output_flat],
                                      feed_dict={src_nchw.output.placeholder: random_input,
                                                 src_nchw.output.size_placeholder[1]: np.full(shape=(10,), fill_value=32),
                                                 target_placeholder: np.random.rand(10, 32, 16),
@@ -2127,6 +2840,41 @@ def test_ResizeLayer_fill_dropout():
       assert_equal([s for s in out[i] if s != fill_value], src_seqs[i])
 
 
+def test_PostfixInTimeLayer():
+  with make_scope() as session:
+    import numpy as np
+    net = TFNetwork(extern_data=ExternData())
+    src = InternalLayer(name="src", network=net, out_type={"dim": 2, "dtype": "int32"})
+    src_seqs = np.array([[[1, 1], [2, 2], [3, 3], [4, 4], [5, 5]], [[6, 6], [7, 7], [8, 8], [0, 0], [0, 0]]])
+    src_seq_lens = [5, 3]
+    src.output.placeholder = tf.constant(src_seqs, dtype=tf.int32)
+    src.output.size_placeholder = {0: tf.constant(src_seq_lens, dtype=tf.int32)}
+
+    static_postfix = -7
+    layer_postfix = InternalLayer(
+      name="postfix", network=net, out_type={"dim": 2, "time_dim_axis": None, "dtype": "int32"})
+    layer_postfix.output.placeholder = tf.constant([[-7, -8], [-9, -10]], dtype=tf.int32)
+
+    for postfix in [static_postfix, layer_postfix]:
+      for repeat in (1, 3):
+        layer = PostfixInTimeLayer(
+          name="postfix_in_time", network=net,
+          sources=[src], postfix=postfix, repeat=repeat,
+          output=PostfixInTimeLayer.get_out_data_from_opts(
+            name="postfix_in_time", network=net, sources=[src], postfix=postfix, repeat=repeat))
+        out, seq_lens = session.run([layer.output.placeholder, layer.output.size_placeholder[0]])
+        print(out)
+        print(seq_lens)
+        assert isinstance(out, numpy.ndarray)
+        assert isinstance(seq_lens, numpy.ndarray)
+        assert out.shape == (2, 5 + repeat, 2)
+        assert all(new_len == src_len + repeat for new_len, src_len in zip(seq_lens, src_seq_lens))
+        assert out[0, src_seq_lens[0] - 1, 0] == src_seqs[0, src_seq_lens[0] - 1, 0]
+        assert out[1, src_seq_lens[1] - 1, 0] == src_seqs[1, src_seq_lens[1] - 1, 0]
+        assert out[0, src_seq_lens[0], 0] == -7
+        assert out[0, src_seq_lens[0] + repeat - 1, 0] == -7
+
+
 def test_DotLayer():
   with make_scope() as session:
     B = 2
@@ -2164,6 +2912,52 @@ def test_DotLayer():
     assert isinstance(seq_lens, numpy.ndarray)
     assert_equal(seq_lens.tolist(), a_seq_lens)
     assert_equal(out.shape, (B, H, max(a_seq_lens), 1))
+
+def test_DotLayer2():
+  """ Test if DotLayer can handle inputs which dont have a batch-dim
+  """
+  with make_scope() as session:
+    B = 3
+    S1, S2, R, V = 2, 4, 8, 16
+    net = TFNetwork(extern_data=ExternData())
+
+    a = InternalLayer(name='A',
+                      network=net,
+                      out_type={'shape': (S1, S2, R),
+                                'batch_dim_axis': 0,
+                                'time_dim_axis': None})
+    assert a.output.batch_dim_axis == 0
+    assert a.output.time_dim_axis is None
+    assert a.output.shape == (S1, S2, R)
+    assert a.output.dim == R
+    a.output.placeholder = tf.reshape(tf.range(B * S1 * S2 * R, dtype=tf.float32), (B, S1, S2, R))
+    a.output.size_placeholder = {}
+
+    b = InternalLayer(name='B',
+                      network=net,
+                      out_type={'shape': (S1, S2, R, V),
+                                'batch_dim_axis': None,
+                                'time_dim_axis': None})
+    assert b.output.batch_dim_axis == None
+    assert b.output.time_dim_axis == None
+    assert b.output.shape == (S1, S2, R, V)
+    assert b.output.dim == V
+    b.output.placeholder = tf.reshape(tf.range(S1 * S2 * R * V, dtype=tf.float32), (S1, S2, R, V))
+    b.output.size_placeholder = {}
+
+    kwargs = dict(
+      name="dot", network=net, sources=[a, b], debug=True,
+      red1='F', red2='spatial:-1', var1='B', var2='F')
+    layer = DotLayer(output=DotLayer.get_out_data_from_opts(**kwargs), **kwargs)
+    print(layer, layer.output)
+    assert layer.output.batch_dim_axis == 2
+    assert layer.output.time_dim_axis is None
+    assert layer.output.shape == (S1, S2, V)
+    assert layer.output.batch_shape == (S1, S2, None, V)
+    assert layer.output.dim == V
+    out = session.run(layer.output.placeholder)
+    assert isinstance(out, numpy.ndarray)
+    assert_equal(out.shape, (S1, S2, B, V))
 
 
 def test_subnet_load_on_init():
@@ -2253,13 +3047,207 @@ def test_ReuseParams_rec():
       network.extern_data.data["classes"].size_placeholder[0]: numpy.array([seq_len]),
     }
   print("Creating session...")
-  with tf.Session() as session:
+  with tf_compat.v1.Session() as session:
     print("Init params...")
     network.initialize_params(session=session)
     print("Testing reuse_params ...")
     feed = make_feed_dict(10)
     fwd_out, fwd_out_copy = session.run([network.layers["rec_fwd"].output.placeholder, network.layers["rec_fwd_copy"].output.placeholder], feed_dict=feed)
     numpy.testing.assert_array_equal(fwd_out, fwd_out_copy)
+
+
+def test_ReuseParams_dep_loop():
+  num_inputs = 10
+  num_outputs = 15
+  config = Config()
+  config.update({
+    "num_inputs": num_inputs,
+    "num_outputs": {"data": [num_inputs, 2], "classes": [num_outputs, 1]},  # dense output
+    "network": {
+      "layer1": {"class": "rec", "from": "data", "n_out": 10, "unit": {
+        "sub1": {
+          "class": "linear", "from": ["data:source", "prev:output"], "activation": "relu", "n_out": 10
+        },
+        "sub2": {
+          "class": "linear", "from": "sub1", "activation": "relu", "n_out": 10,
+          "reuse_params": "base:layer2",  # circular dependency!
+        },
+        "output": {
+          "class": "linear", "from": ["sub1", "sub2", "prev:output"], "activation": "relu", "n_out": 10
+        }
+      }},
+      "layer2": {"class": "linear", "from": "layer1", "activation": "relu", "n_out": 10},
+      "out": {"class": "softmax", "from": "layer2", "loss": "ce", "n_out": num_outputs},
+    },
+    "adam": True,
+    "target": "classes",
+    "debug_print_layer_output_template": True,
+  })
+  print("Creating network...")
+  network = TFNetwork(config=config, train_flag=True)
+  network.construct_from_dict(config.typed_dict["network"])
+
+  params = network.get_params_list()
+  pprint(params)
+  l1 = network.get_layer("layer1")
+  from returnn.tf.layers.rec import RecLayer, _SubnetworkRecCell
+  assert isinstance(l1, RecLayer)
+  cell = l1.cell
+  assert isinstance(cell, _SubnetworkRecCell)
+  l1 = cell.net.layers["sub2"]
+  assert isinstance(l1, LinearLayer)
+  assert tf_util.has_control_flow_context(l1.output.placeholder)  # this should be in the loop
+  l2 = network.get_layer("layer2")
+  assert not tf_util.has_control_flow_context(l2.output.placeholder)  # outside the loop
+  assert isinstance(l2, LinearLayer)
+  assert set(l1.params.keys()) == set(l2.params.keys()) == {"W", "b"}
+  assert l1.params["W"] is l2.params["W"]
+  assert l1.params["b"] is l2.params["b"]
+
+  def make_feed_dict(seq_len=10):
+    random = numpy.random.RandomState(seed=1)
+    return {
+      network.extern_data.data["data"].placeholder: random.uniform(-1, 1, (1, seq_len, num_inputs)),
+      network.extern_data.data["data"].size_placeholder[0]: numpy.array([seq_len]),
+      network.extern_data.data["classes"].placeholder: random.randint(low=0, high=num_outputs, size=(1, seq_len)),
+      network.extern_data.data["classes"].size_placeholder[0]: numpy.array([seq_len]),
+    }
+
+  with tf_compat.v1.Session() as session:
+    network.initialize_params(session=session)
+    feed = make_feed_dict(10)
+    # Not really needed (for testing reuse_params), but just test anyway.
+    session.run(network.get_default_output_layer().output.placeholder, feed_dict=feed)
+
+
+def test_ReuseParams_dep_loop_2():
+  num_inputs = 10
+  num_outputs = 15
+  config = Config()
+  config.update({
+    "num_inputs": num_inputs,
+    "num_outputs": {"data": [num_inputs, 2], "classes": [num_outputs, 1]},  # dense output
+    "network": {
+      "layer1": {"class": "rec", "from": "data", "n_out": 10, "unit": {
+        "sub1": {
+          "class": "linear", "from": ["data:source", "prev:output"], "activation": "relu", "n_out": 10
+        },
+        "sub2": {
+          "class": "linear", "from": "sub1", "activation": "relu", "n_out": 10,
+          "reuse_params": "base:layer2",  # circular dependency!
+          "is_output_layer": True,
+        },
+        "output": {
+          "class": "linear", "from": ["sub1", "sub2", "prev:output"], "activation": "relu", "n_out": 10
+        }
+      }},
+      "layer2": {"class": "linear", "from": "layer1/sub2", "activation": "relu", "n_out": 10},
+      "out": {"class": "softmax", "from": "layer2", "loss": "ce", "n_out": num_outputs},
+    },
+    "adam": True,
+    "target": "classes",
+    "debug_print_layer_output_template": True,
+  })
+  print("Creating network...")
+  network = TFNetwork(config=config, train_flag=True)
+  network.construct_from_dict(config.typed_dict["network"])
+
+  params = network.get_params_list()
+  pprint(params)
+  l1 = network.get_layer("layer1")
+  from returnn.tf.layers.rec import RecLayer, _SubnetworkRecCell
+  assert isinstance(l1, RecLayer)
+  cell = l1.cell
+  assert isinstance(cell, _SubnetworkRecCell)
+  l1 = cell.net.layers["sub2"]
+  assert isinstance(l1, LinearLayer)
+  assert tf_util.has_control_flow_context(l1.output.placeholder)  # this should be in the loop
+  l2 = network.get_layer("layer2")
+  assert not tf_util.has_control_flow_context(l2.output.placeholder)  # outside the loop
+  assert isinstance(l2, LinearLayer)
+  assert set(l1.params.keys()) == set(l2.params.keys()) == {"W", "b"}
+  assert l1.params["W"] is l2.params["W"]
+  assert l1.params["b"] is l2.params["b"]
+
+  def make_feed_dict(seq_len=10):
+    random = numpy.random.RandomState(seed=1)
+    return {
+      network.extern_data.data["data"].placeholder: random.uniform(-1, 1, (1, seq_len, num_inputs)),
+      network.extern_data.data["data"].size_placeholder[0]: numpy.array([seq_len]),
+      network.extern_data.data["classes"].placeholder: random.randint(low=0, high=num_outputs, size=(1, seq_len)),
+      network.extern_data.data["classes"].size_placeholder[0]: numpy.array([seq_len]),
+    }
+
+  with tf_compat.v1.Session() as session:
+    network.initialize_params(session=session)
+    feed = make_feed_dict(10)
+    # Not really needed (for testing reuse_params), but just test anyway.
+    session.run(network.get_default_output_layer().output.placeholder, feed_dict=feed)
+
+
+def test_ReuseParams_dep_loop_3():
+  num_inputs = 10
+  num_outputs = 15
+  config = Config()
+  config.update({
+    "num_inputs": num_inputs,
+    "num_outputs": {"data": [num_inputs, 2], "classes": [num_outputs, 1]},  # dense output
+    "network": {
+      "layer1": {"class": "rec", "from": "data", "n_out": 10, "unit": {
+        "sub1": {
+          "class": "linear", "from": ["data:source", "prev:output"], "activation": "relu", "n_out": 10,
+          "is_output_layer": True,
+        },
+        "sub2": {
+          "class": "linear", "from": "sub1", "activation": "relu", "n_out": 10,
+          "reuse_params": "base:layer2",  # circular dependency!
+        },
+        "output": {
+          "class": "linear", "from": ["sub1", "sub2", "prev:output"], "activation": "relu", "n_out": 10
+        }
+      }},
+      "layer2": {"class": "linear", "from": "layer1/sub1", "activation": "relu", "n_out": 10},
+      "out": {"class": "softmax", "from": "layer2", "loss": "ce", "n_out": num_outputs},
+    },
+    "adam": True,
+    "target": "classes",
+    "debug_print_layer_output_template": True,
+  })
+  print("Creating network...")
+  network = TFNetwork(config=config, train_flag=True)
+  network.construct_from_dict(config.typed_dict["network"])
+
+  params = network.get_params_list()
+  pprint(params)
+  l1 = network.get_layer("layer1")
+  from returnn.tf.layers.rec import RecLayer, _SubnetworkRecCell
+  assert isinstance(l1, RecLayer)
+  cell = l1.cell
+  assert isinstance(cell, _SubnetworkRecCell)
+  l1 = cell.net.layers["sub2"]
+  assert isinstance(l1, LinearLayer)
+  assert tf_util.has_control_flow_context(l1.output.placeholder)  # this should be in the loop
+  l2 = network.get_layer("layer2")
+  assert not tf_util.has_control_flow_context(l2.output.placeholder)  # outside the loop
+  assert isinstance(l2, LinearLayer)
+  assert set(l1.params.keys()) == set(l2.params.keys()) == {"W", "b"}
+  assert l1.params["W"] is l2.params["W"]
+  assert l1.params["b"] is l2.params["b"]
+
+  def make_feed_dict(seq_len=10):
+    random = numpy.random.RandomState(seed=1)
+    return {
+      network.extern_data.data["data"].placeholder: random.uniform(-1, 1, (1, seq_len, num_inputs)),
+      network.extern_data.data["data"].size_placeholder[0]: numpy.array([seq_len]),
+      network.extern_data.data["classes"].placeholder: random.randint(low=0, high=num_outputs, size=(1, seq_len)),
+      network.extern_data.data["classes"].size_placeholder[0]: numpy.array([seq_len]),
+    }
+
+  with tf_compat.v1.Session() as session:
+    network.initialize_params(session=session)
+    feed = make_feed_dict(10)
+    # Not really needed (for testing reuse_params), but just test anyway.
+    session.run(network.get_default_output_layer().output.placeholder, feed_dict=feed)
 
 
 def test_LossAsIs_custom_dim():
@@ -2287,7 +3275,7 @@ def test_LossAsIs_custom_dim():
   n_batch = 5
   n_enc_time = 11
   n_dec_time = 7
-  with tf.Session() as session:
+  with tf_compat.v1.Session() as session:
     enc_time = tf.constant([n_enc_time] * n_batch)
     dec_time = tf.constant([n_dec_time] * n_batch)
     network.add_layer(name="energy", layer_class=InternalLayer, output=Data(
@@ -2307,8 +3295,109 @@ def test_LossAsIs_custom_dim():
     assert loss
 
 
+def test_LossLayer_sublayers():
+  from returnn.tf.util.basic import DimensionTag
+  n_in, n_out = 7, 11
+  time_tag = DimensionTag(kind=DimensionTag.Types.Spatial, description="time")
+
+  config = Config({
+    "extern_data": {
+      'data': {"dim": n_in, "same_dim_tags_as": {"t": time_tag}},
+      'classes': {'dim': n_out, 'dtype': 'int64', 'sparse': True, "same_dim_tags_as": {"t": time_tag}},
+      'prev-classes': {'dim': n_out, 'dtype': 'int64', 'sparse': True, "same_dim_tags_as": {"t": time_tag}}},
+    "debug_print_layer_output_template": True,
+  })
+  net_dict = {
+    'encoder-output': {"class": "linear", "activation": "relu", "n_out": 10},
+
+    'left-output': {'class': 'softmax', 'from': 'encoder-output', 'n_out': n_out},
+    'left-output-ce': {'class': 'loss',
+                       'from': 'left-output',
+                       'loss': 'as_is',
+                       'loss_': 'ce',
+                       'loss_scale': 0,
+                       'target_': 'prev-classes'},
+    'left-err': {'class': 'copy', 'from': 'left-output-ce/error', 'loss': 'as_is', 'loss_scale': 0},
+    'left-loss': {'class': 'copy', 'from': 'left-output-ce', 'loss': 'as_is'},
+
+    'past-embed': {'activation': None, 'class': 'linear', 'from': ['data:prev-classes'], 'n_out': 10},
+    'center-output': {'class': 'softmax', 'from': ['encoder-output', 'past-embed'], 'n_out': n_out},
+    'center-output-ce': {'class': 'loss',
+                         'from': 'center-output',
+                         'loss': 'as_is',
+                         'loss_': 'ce',
+                         'loss_scale': 0,
+                         'target_': 'classes'},
+    'center-err': {'class': 'copy', 'from': 'center-output-ce/error', 'loss': 'as_is', 'loss_scale': 0},
+    'center-loss': {'class': 'copy', 'from': 'center-output-ce', 'loss': 'as_is'},
+  }
+  print("Layers:", sorted(net_dict.keys()))
+
+  print("Training")
+  with make_scope() as session:
+    network = TFNetwork(config=config, train_flag=True)
+    # Check defaults available for inference.
+    assert network.extern_data.data["data"].available_for_inference
+    assert not network.extern_data.data["classes"].available_for_inference
+    assert not network.extern_data.data["prev-classes"].available_for_inference
+    network.construct_from_dict(net_dict)
+    optimizer = tf_compat.v1.train.AdamOptimizer()
+    fetches_dict = network.get_fetches_dict(should_train=True, should_eval=True, with_size=True)
+    fetches_dict["optim_op"] = optimizer.minimize(network.get_objective())
+    feed_dict = make_feed_dict(network.extern_data, same_time=True)
+    session.run(tf_compat.v1.global_variables_initializer())
+    for step in range(3):
+      try:
+        results = session.run(fetches_dict, feed_dict=feed_dict)
+      except tf.errors.OpError as exc:
+        help_on_tf_exception(
+          session=session,
+          exception=exc, fetches=fetches_dict, feed_dict=feed_dict,
+          extern_data=network.extern_data)
+        raise
+      pprint(results)
+
+  print("Forwarding")
+  with make_scope() as session:
+    network = TFNetwork(config=config, train_flag=False)
+    network.construct_from_dict(net_dict)
+    # Not sure if we would always expect that all layers with losses are constructed in this case,
+    # but this is current behavior.
+    # In any case, if we do that, they should infer the available_for_inference correctly.
+    assert network.layers["encoder-output"].output.available_for_inference
+    assert network.layers["left-output"].output.available_for_inference
+    assert not network.layers["past-embed"].output.available_for_inference
+    assert not network.layers["center-output"].output.available_for_inference
+    assert not network.layers["center-output-ce"].output.available_for_inference
+    assert not network.layers["center-loss"].output.available_for_inference
+    assert not network.layers["center-err"].output.available_for_inference
+    fetches_dict = network.get_fetches_dict(should_train=False, should_eval=False, with_size=True)
+    feed_dict = make_feed_dict(network.extern_data, same_time=True)
+    session.run(tf_compat.v1.global_variables_initializer())
+    results = session.run(fetches_dict, feed_dict=feed_dict)
+    pprint(results)
+
+  print("Forwarding with fixed available-for-inference")
+  with make_scope() as session:
+    config.typed_dict["extern_data"]["prev-classes"]["available_for_inference"] = True
+    network = TFNetwork(config=config, train_flag=False)
+    network.construct_from_dict(net_dict)
+    assert network.layers["encoder-output"].output.available_for_inference
+    assert network.layers["left-output"].output.available_for_inference
+    assert network.layers["past-embed"].output.available_for_inference
+    assert network.layers["center-output"].output.available_for_inference
+    assert not network.layers["center-output-ce"].output.available_for_inference
+    assert not network.layers["center-loss"].output.available_for_inference
+    assert not network.layers["center-err"].output.available_for_inference
+    fetches_dict = network.get_fetches_dict(should_train=False, should_eval=False, with_size=True)
+    feed_dict = make_feed_dict(network.extern_data, same_time=True)
+    session.run(tf_compat.v1.global_variables_initializer())
+    results = session.run(fetches_dict, feed_dict=feed_dict)
+    pprint(results)
+
+
 def test_param_variational_noise():
-  from TFUtil import print_graph_output, find_ops_with_tensor_input
+  from returnn.tf.util.basic import print_graph_output, find_ops_with_tensor_input
   config = Config({
     "debug_print_layer_output_template": True,
     "param_variational_noise": 0.075,
@@ -2375,14 +3464,14 @@ def test_LinearLayer_simple_train():
     network.construct_from_dict(net_dict)
     data_input = network.extern_data.get_default_input_data()
     data_target = network.extern_data.get_default_target_data()
-    optimizer = tf.train.AdamOptimizer()
+    optimizer = tf_compat.v1.train.AdamOptimizer()
     network.maybe_construct_objective()
     update_op = optimizer.minimize(network.get_objective())
     n_batch = 5
     n_time = 11
     rnd = numpy.random.RandomState(42)
-    with tf.Session() as session:
-      session.run(tf.global_variables_initializer())
+    with tf_compat.v1.Session() as session:
+      session.run(tf_compat.v1.global_variables_initializer())
       for step in range(5):
         info, _ = session.run(
           (network.get_fetches_dict(), update_op),
@@ -2435,14 +3524,14 @@ def test_flat_net_construction():
     network.construct_from_dict(net_dict)
     data_input = network.extern_data.get_default_input_data()
     data_target = network.extern_data.get_default_target_data()
-    optimizer = tf.train.AdamOptimizer()
+    optimizer = tf_compat.v1.train.AdamOptimizer()
     network.maybe_construct_objective()
     update_op = optimizer.minimize(network.get_objective())
     n_batch = 5
     n_time = 11
     rnd = numpy.random.RandomState(42)
-    with tf.Session() as session:
-      session.run(tf.global_variables_initializer())
+    with tf_compat.v1.Session() as session:
+      session.run(tf_compat.v1.global_variables_initializer())
       for step in range(5):
         info, _ = session.run(
           (network.get_fetches_dict(), update_op),
@@ -2497,9 +3586,9 @@ def test_SyntheticGradientLayer():
     network.construct_from_dict(net_dict)
     data_input = network.extern_data.get_default_input_data()
     data_target = network.extern_data.get_default_target_data()
-    from TFUpdater import Updater
+    from returnn.tf.updater import Updater
     updater = Updater(config=config, network=network, initial_learning_rate=0.001)
-    updater.set_trainable_vars(tf.trainable_variables())
+    updater.set_trainable_vars(tf_compat.v1.trainable_variables())
     update_op = updater.get_optim_op()
     assert updater.optim_meta_losses_dict
     fetches = network.get_fetches_dict()
@@ -2508,8 +3597,8 @@ def test_SyntheticGradientLayer():
     n_batch = 5
     n_time = 11
     rnd = numpy.random.RandomState(42)
-    with tf.Session() as session:
-      session.run(tf.variables_initializer(tf.global_variables() + [network.global_train_step]))
+    with tf_compat.v1.Session() as session:
+      session.run(tf_compat.v1.variables_initializer(tf_compat.v1.global_variables() + [network.global_train_step]))
       for step in range(5):
         info, _ = session.run(
           (fetches, update_op),
@@ -2562,9 +3651,9 @@ def test_TikhonovRegularizationLayer():
     network.construct_from_dict(net_dict)
     data_input = network.extern_data.get_default_input_data()
     data_target = network.extern_data.get_default_target_data()
-    from TFUpdater import Updater
+    from returnn.tf.updater import Updater
     updater = Updater(config=config, network=network, initial_learning_rate=0.001)
-    updater.set_trainable_vars(tf.trainable_variables())
+    updater.set_trainable_vars(tf_compat.v1.trainable_variables())
     update_op = updater.get_optim_op()
     assert updater.optim_meta_losses_dict
     fetches = network.get_fetches_dict()
@@ -2573,8 +3662,8 @@ def test_TikhonovRegularizationLayer():
     n_batch = 5
     n_time = 11
     rnd = numpy.random.RandomState(42)
-    with tf.Session() as session:
-      session.run(tf.variables_initializer(tf.global_variables() + [network.global_train_step]))
+    with tf_compat.v1.Session() as session:
+      session.run(tf_compat.v1.variables_initializer(tf_compat.v1.global_variables() + [network.global_train_step]))
       for step in range(5):
         info, _ = session.run(
           (fetches, update_op),
@@ -2588,7 +3677,7 @@ def test_TikhonovRegularizationLayer():
 
 
 def test_split_info_input():
-  from TFUtil import print_graph_output, find_ops_with_tensor_input
+  from returnn.tf.util.basic import print_graph_output, find_ops_with_tensor_input
   config = Config({
     "debug_print_layer_output_template": True,
     "extern_data": {"data": {"dim": 7}}
@@ -2611,6 +3700,93 @@ def test_split_info_input():
     # the param init handling...
     # actually, for param init handling, input dim splits do not matter. they matter just for copying/growing-pretrain.
     # for param init handling, output dim split do matter.
+
+
+def test_extra1():
+  n_in, n_out = 2, 3
+  config = Config({
+    "extern_data": {"data": {"dim": n_in}},
+    "debug_print_layer_output_template": True,
+  })
+  net_dict = {
+    "input": {"class": "linear", "activation": "relu", "n_out": n_out, "from": "data"},
+    "extra.2:input": {"class": "linear", "activation": None, "n_out": n_out, "from": "data"},
+    # "extra.3:input automatically ...
+    "output1": {"class": "copy", "from": "input", "is_output_layer": True},
+    "output2": {"class": "activation", "from": "extra.2:input", "activation": "relu", "is_output_layer": True},
+    "output3": {"class": "copy", "from": "extra.3:input", "is_output_layer": True},
+  }
+  with make_scope() as session:
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(net_dict)
+
+    assert "extra.2" in network.extra_nets
+    assert "extra.3" in network.extra_nets
+    params = network.get_params_list()
+    print("Params:", params)
+    assert len(params) == 2  # W + b
+
+    feed_dict = make_feed_dict(network.extern_data)
+    session.run(tf_compat.v1.variables_initializer(tf_compat.v1.global_variables() + [network.global_train_step]))
+    out1 = session.run(network.layers["output1"].output.placeholder, feed_dict=feed_dict)
+    out2 = session.run(network.layers["output2"].output.placeholder, feed_dict=feed_dict)
+    out3 = session.run(network.layers["output3"].output.placeholder, feed_dict=feed_dict)
+    numpy.testing.assert_almost_equal(out1, out2)
+    numpy.testing.assert_almost_equal(out2, out3)
+
+
+def test_extra_subnet():
+  n_in, n_out = 3, 3
+  config = Config({
+    "extern_data": {"data": {"dim": n_in}},
+    "debug_print_layer_output_template": True,
+  })
+  net_dict = {
+    "subnet": {
+      "class": "subnetwork",
+      "subnetwork": {
+        "output": {"class": "linear", "activation": "relu", "n_out": n_out},
+        "output2": {"class": "linear", "activation": "relu", "n_out": n_out, "is_output_layer": True},
+      },
+    },
+    "extra.2:subnet": {
+      "class": "subnetwork",
+      "subnetwork": {
+        "output": {"class": "copy"},
+        "output2": {"class": "linear", "activation": None, "n_out": n_out, "is_output_layer": True},
+      },
+    },
+    # extra.3:subnet automatically
+    "sub1_output1": {"class": "copy", "from": "subnet/output", "is_output_layer": True},
+    "sub1_output2": {"class": "copy", "from": "subnet/output2", "is_output_layer": True},
+    "sub2_output1": {"class": "copy", "from": "extra.2:subnet/output", "is_output_layer": True},
+    "sub2_output2": {
+      "class": "activation", "activation": "relu", "from": "extra.2:subnet/output2", "is_output_layer": True},
+    "sub3_output1": {"class": "copy", "from": "extra.3:subnet/output", "is_output_layer": True},
+    "sub3_output2": {"class": "copy", "from": "extra.3:subnet/output2", "is_output_layer": True},
+  }
+  with make_scope() as session:
+    network = TFNetwork(config=config, train_flag=True)
+    network.construct_from_dict(net_dict)
+    assert "extra.2" in network.extra_nets
+    assert "extra.3" in network.extra_nets
+    params = network.get_params_list()
+    print("Params:", params)
+    assert len(params) == 4
+
+    feed_dict = make_feed_dict(network.extern_data)
+    session.run(tf_compat.v1.variables_initializer(tf_compat.v1.global_variables() + [network.global_train_step]))
+    in_ = feed_dict[network.extern_data.data["data"].placeholder]
+    sub1_out1 = session.run(network.layers["sub1_output1"].output.placeholder, feed_dict=feed_dict)
+    sub1_out2 = session.run(network.layers["sub1_output2"].output.placeholder, feed_dict=feed_dict)
+    sub2_out1 = session.run(network.layers["sub2_output1"].output.placeholder, feed_dict=feed_dict)
+    sub2_out2 = session.run(network.layers["sub2_output2"].output.placeholder, feed_dict=feed_dict)
+    sub3_out1 = session.run(network.layers["sub3_output1"].output.placeholder, feed_dict=feed_dict)
+    sub3_out2 = session.run(network.layers["sub3_output2"].output.placeholder, feed_dict=feed_dict)
+    numpy.testing.assert_almost_equal(sub1_out1, sub3_out1)
+    numpy.testing.assert_almost_equal(sub1_out2, sub3_out2)
+    numpy.testing.assert_almost_equal(sub1_out2, sub2_out2)
+    numpy.testing.assert_almost_equal(in_, sub2_out1)
 
 
 def test_extra_search():
@@ -2678,7 +3854,7 @@ def test_extra_search():
     fetches = network.get_fetches_dict()
     data_input = network.extern_data.data["data"]
 
-    session.run(tf.variables_initializer(tf.global_variables() + [network.global_train_step]))
+    session.run(tf_compat.v1.variables_initializer(tf_compat.v1.global_variables() + [network.global_train_step]))
     info, out = session.run(
       (fetches, layer_output.output.placeholder),
       feed_dict={
@@ -2709,7 +3885,7 @@ def test_HDFDumpLayer():
     network = TFNetwork(config=config, train_flag=True)
     network.construct_from_dict(config.typed_value("network"))
 
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     out = network.layers["output"].output.placeholder
     n_batch = 1
     seq_len = 4
@@ -2760,7 +3936,7 @@ def test_HDFDumpLayer_sparse():
     network = TFNetwork(config=config, train_flag=True)
     network.construct_from_dict(config.typed_value("network"))
 
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     n_batch = 1
     classes_data = numpy.array([[2, 5, 6]], dtype="int32")
     classes_seq_lens = [classes_data.shape[1]]
@@ -2806,7 +3982,7 @@ def test_HDFDumpLayer_fixed_length():
     network = TFNetwork(config=config, train_flag=True)
     network.construct_from_dict(config.typed_value("network"))
 
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     out = network.layers["output"].output.placeholder
     n_batch = 1
     seq_len = 4
@@ -2863,7 +4039,7 @@ def test_HDFDumpLayer_extra():
     network.construct_from_dict(config.typed_value("network"))
     network.print_network_info()
 
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     n_batch = 1
     input_data = numpy.array([[
       [1, -0.2, 0.3, -4, 5],
@@ -2934,7 +4110,7 @@ def test_HDFDumpLayer_dump_whole_batch_extra_sm():
     network.construct_from_dict(config.typed_value("network"))
     network.print_network_info()
 
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     n_batch = 1
     input_data = numpy.array([[
       [1, -0.2, 0.3, -4, 5],
@@ -3001,7 +4177,7 @@ def test_HDFDumpLayer_dump_whole_batch_extra_sm1():
     network.construct_from_dict(config.typed_value("network"))
     network.print_network_info()
 
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     n_batch = 1
     input_data = numpy.array([[
       [1, -0.2, 0.3, -4, 5],
@@ -3064,12 +4240,12 @@ def test_CrossEntropyLoss():
     loss_holder = losses_dict["output"]
     assert isinstance(loss_holder, LossHolder)
     assert isinstance(loss_holder.loss, CrossEntropyLoss)
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     print("Get loss:")
     feed_dict = make_feed_dict(net.extern_data.data.values(), same_time=True)
     print("random classes:", feed_dict[net.extern_data.data["classes"].placeholder])
     loss_t = loss_holder.get_loss_value()
-    opt = tf.train.GradientDescentOptimizer(learning_rate=0.1)
+    opt = tf_compat.v1.train.GradientDescentOptimizer(learning_rate=0.1)
     minimize_op = opt.minimize(loss_t)
     last_loss_v = float("inf")
     for step in range(3):
@@ -3089,12 +4265,12 @@ def test_CrossEntropyLoss_masked_inf():
         "data": {"dim": n_out},
         "classes": {"dim": n_out, "sparse": True},
       }})
-    mask_t = tf.placeholder(tf.bool, (n_out,), name="mask")
+    mask_t = tf_compat.v1.placeholder(tf.bool, (n_out,), name="mask")
 
     def mask_func(source, **kwargs):
       x = source(0)
       assert x.shape.ndims == 3  # (B,T,n_out)
-      from TFUtil import where_bc
+      from returnn.tf.util.basic import where_bc
       mask_bc = mask_t[None, None, :]  # (1,1,n_out)
       return where_bc(mask_bc, x, float("-inf"))
 
@@ -3114,13 +4290,13 @@ def test_CrossEntropyLoss_masked_inf():
     loss_holder = losses_dict["output"]
     assert isinstance(loss_holder, LossHolder)
     assert isinstance(loss_holder.loss, CrossEntropyLoss)
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     print("Get loss:")
     feed_dict = make_feed_dict(net.extern_data.data.values(), same_time=True)
     mask_v = numpy.array([True] * n_out)
     feed_dict[mask_t] = mask_v
     loss_t = loss_holder.get_loss_value()
-    opt = tf.train.GradientDescentOptimizer(learning_rate=0.1)
+    opt = tf_compat.v1.train.GradientDescentOptimizer(learning_rate=0.1)
     minimize_op = opt.minimize(loss_t)
     last_loss_v = float("inf")
     for step in range(3):
@@ -3135,7 +4311,7 @@ def test_CrossEntropyLoss_masked_inf():
     rnd_classes = feed_dict[net.extern_data.data["classes"].placeholder]
     print("random classes:", rnd_classes)
     mask_v[rnd_classes[0, 0]] = False
-    var_t, = tf.trainable_variables()
+    var_t, = tf_compat.v1.trainable_variables()
     last_var_v = session.run(var_t)
     for step in range(3, 6):
       loss_v, _ = session.run((loss_t, minimize_op), feed_dict=feed_dict)
@@ -3158,12 +4334,12 @@ def test_CrossEntropyLoss_masked_inf_fake_upper_bound():
         "data": {"dim": n_out},
         "classes": {"dim": n_out, "sparse": True},
       }})
-    mask_t = tf.placeholder(tf.bool, (n_out,), name="mask")
+    mask_t = tf_compat.v1.placeholder(tf.bool, (n_out,), name="mask")
 
     def mask_func(source, **kwargs):
       x = source(0)
       assert x.shape.ndims == 3  # (B,T,n_out)
-      from TFUtil import where_bc
+      from returnn.tf.util.basic import where_bc
       mask_bc = mask_t[None, None, :]  # (1,1,n_out)
       return where_bc(mask_bc, x, float("-inf"))
 
@@ -3183,13 +4359,13 @@ def test_CrossEntropyLoss_masked_inf_fake_upper_bound():
     loss_holder = losses_dict["output"]
     assert isinstance(loss_holder, LossHolder)
     assert isinstance(loss_holder.loss, CrossEntropyLoss)
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     print("Get loss:")
     feed_dict = make_feed_dict(net.extern_data.data.values(), same_time=True)
     mask_v = numpy.array([True] * n_out)
     feed_dict[mask_t] = mask_v
     loss_t = loss_holder.get_loss_value()
-    opt = tf.train.GradientDescentOptimizer(learning_rate=0.1)
+    opt = tf_compat.v1.train.GradientDescentOptimizer(learning_rate=0.1)
     minimize_op = opt.minimize(loss_t)
     last_loss_v = float("inf")
     for step in range(3):
@@ -3204,7 +4380,7 @@ def test_CrossEntropyLoss_masked_inf_fake_upper_bound():
     rnd_classes = feed_dict[net.extern_data.data["classes"].placeholder]
     print("random classes:", rnd_classes)
     mask_v[rnd_classes[0, 0]] = False
-    var_t, = tf.trainable_variables()
+    var_t, = tf_compat.v1.trainable_variables()
     last_var_v = session.run(var_t)
     for step in range(3, 6):
       loss_v, _ = session.run((loss_t, minimize_op), feed_dict=feed_dict)
@@ -3228,7 +4404,7 @@ def test_reduce_mean_in_time():
     net.construct_from_dict({
       "output": {"class": "reduce", "mode": "mean", "axis": "T", "from": ["data"]}
     })
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     out = net.layers["output"].output.placeholder
     n_batch = 3
     max_seq_len = 10
@@ -3256,7 +4432,7 @@ def test_reduce_mean_batch_time():
     net.construct_from_dict({
       "output": {"class": "reduce", "mode": "mean", "axis": ["B", "T"], "from": ["data"]}
     })
-    session.run(tf.global_variables_initializer())
+    session.run(tf_compat.v1.global_variables_initializer())
     out = net.layers["output"].output.placeholder
     n_batch = 3
     max_seq_len = 10
@@ -3271,6 +4447,78 @@ def test_reduce_mean_batch_time():
     ref = numpy.nanmean(input_data_masked, axis=(0, 1))
 
     numpy.testing.assert_allclose(ref, v, rtol=1e-5)
+
+
+def test_automatic_seq_lengths():
+  with make_scope() as session:
+    n_out = 5
+    config = Config({
+      "debug_print_layer_output_template": True,
+      "extern_data": {
+        "data": {"dim": n_out},
+      }})
+    net = TFNetwork(config=config, train_flag=True)
+    net.construct_from_dict({
+      "layer0": {
+        'class': 'pad', 'mode': 'reflect', 'axes': 'spatial', 'padding': (3, 3), 'from': 'data'},  # len+6
+      "layer1": {
+        'class': 'conv', 'from': 'layer0', 'activation': None, 'with_bias': True, 'n_out': n_out,
+        'filter_size': (7,), 'padding': 'valid', 'strides': (1,), 'dilation_rate': (1,)},  # max(len+6-6,0)
+      "output": {"class": "copy", "from": "layer1"},
+    })
+    session.run(tf_compat.v1.global_variables_initializer())
+    in_data = net.extern_data.get_default_input_data()
+    out_data = net.layers["output"].output.copy_as_batch_spatial_major()
+    assert_equal(out_data.shape, in_data.shape)
+    n_batch = 3
+    max_seq_len = 10
+    feed = make_feed_dict([in_data], n_batch=n_batch, n_time=max_seq_len)
+    out_lens = out_data.get_sequence_lengths()
+    out_v, out_lens_v = session.run((out_data.placeholder, out_lens), feed_dict=feed)
+    in_v = feed[in_data.placeholder]
+    in_lens_v = feed[in_data.size_placeholder[0]]
+    assert_equal(in_v.shape, out_v.shape)
+    assert_equal(in_lens_v.tolist(), out_lens_v.tolist())
+    # So far, everything should always be true, unless we have messed some op really up.
+    # Now we want to do the main test, i.e. whether we get the same tensor.
+    from returnn.tf.util.basic import print_graph_output
+    print_graph_output(out_lens)
+    assert out_lens is in_data.size_placeholder[0]
+
+
+def test_automatic_seq_lengths2():
+  with make_scope() as session:
+    n_out = 5
+    config = Config({
+      "debug_print_layer_output_template": True,
+      "extern_data": {
+        "data": {"dim": n_out},
+      }})
+    net = TFNetwork(config=config, train_flag=True)
+    net.construct_from_dict({
+      "layer0": {
+        'class': 'conv', 'from': 'data', 'activation': None, 'with_bias': True, 'n_out': n_out,
+        'filter_size': (1,), 'padding': 'valid'},
+      "output": {"class": "copy", "from": "layer0"},
+    })
+    session.run(tf_compat.v1.global_variables_initializer())
+    in_data = net.extern_data.get_default_input_data()
+    out_data = net.layers["output"].output.copy_as_batch_spatial_major()
+    assert_equal(out_data.shape, in_data.shape)
+    n_batch = 3
+    max_seq_len = 10
+    feed = make_feed_dict([in_data], n_batch=n_batch, n_time=max_seq_len)
+    out_lens = out_data.get_sequence_lengths()
+    out_v, out_lens_v = session.run((out_data.placeholder, out_lens), feed_dict=feed)
+    in_v = feed[in_data.placeholder]
+    in_lens_v = feed[in_data.size_placeholder[0]]
+    assert_equal(in_v.shape, out_v.shape)
+    assert_equal(in_lens_v.tolist(), out_lens_v.tolist())
+    # So far, everything should always be true, unless we have messed some op really up.
+    # Now we want to do the main test, i.e. whether we get the same tensor.
+    from returnn.tf.util.basic import print_graph_output
+    print_graph_output(out_lens)
+    assert out_lens is in_data.size_placeholder[0]
 
 
 if __name__ == "__main__":

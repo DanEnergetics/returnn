@@ -1,6 +1,6 @@
 import os
-from TFNetworkRecLayer import RecLayer
-from TFNativeOp import RecSeqCellOp
+from returnn.tf.layers.rec import RecLayer
+from returnn.tf.native_op import RecSeqCellOp
 from tensorflow.python.ops.rnn_cell_impl import RNNCell
 
 header_text = """
@@ -10,14 +10,14 @@ header_text = """
 Recurrent Units
 ===============
 
-These are the units that can be used in a :class:`TFNetworkRecLayer.RecLayer` type of layer.
+These are the units that can be used in a :class:`returnn.tf.layers.rec.RecLayer` type of layer.
 Common units are:
 
    * BasicLSTM (the cell), via official TF, pure TF implementation
-   * LSTMBlock (the cell), via tf.contrib.rnn.
-   * LSTMBlockFused, via tf.contrib.rnn. should be much faster than BasicLSTM
+   * LSTMBlock (the cell), via tf.contrib.rnn, only TF <=1
+   * LSTMBlockFused, via tf.contrib.rnn. should be much faster than BasicLSTM. only TF <=1.
    * CudnnLSTM, via tf.contrib.cudnn_rnn. This is experimental yet.
-   * NativeLSTM, our own native LSTM. should be faster than LSTMBlockFused.
+   * NativeLSTM, our own native LSTM. should be faster than LSTMBlockFused, and similar or faster than CudnnLSTM
    * NativeLstm2, improved own native LSTM, should be the fastest and most powerful
 
 Note that the native implementations can not be in a recurrent subnetwork, as they process the whole sequence at once.
@@ -26,9 +26,6 @@ A performance comparison of the different LSTM Layers is available :ref:`here <t
 
 
 def generate():
-  if not os.path.exists("returnn"):
-    os.symlink("..", "returnn")
-
   RecLayer._create_rnn_cells_dict()
   layer_names = sorted(list(RecLayer._rnn_cells_dict.keys()))
 

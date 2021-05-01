@@ -4,6 +4,8 @@
 Training
 ========
 
+See also :ref:`training` for an overview of the relevant aspects.
+
 batch_size
     An integer defining the batch size in data items (frames, words, subwords, etc.) per batch.
     A mini-batch has at least a time-dimension and a batch-dimension (or sequence-dimension),
@@ -13,7 +15,7 @@ batch_size
 batching
     Defines the default value for ``seq_ordering`` across all datasets.
     It is recommended to not use this parameter,
-    but rather define ``seq_ordering`` explicitely in the datasets for better readability.
+    but rather define ``seq_ordering`` explicitly in the datasets for better readability.
     Possible values are:
 
         - ``default``: Keep the sequences as is
@@ -22,7 +24,8 @@ batching
         - ``random:<seed>``: Shuffle the data with the seed given
         - ``sorted``: Sort by length (only if available), beginning with shortest sequences
         - ``sorted_reverse``: Sort by length, beginning with longest sequences
-        - ``laplace:<n_buckets>``: Sort by length with n laplacian buckets (one bucket means going from shortest to longest and back with 1/n of the data).
+        - ``laplace:<n_buckets>``: Sort by length with n laplacian buckets
+          (one bucket means going from shortest to longest and back with 1/n of the data).
         - ``laplace:.<n_sequences>``: sort by length with n sequences per laplacian bucket.
 
     Note that not all sequence order modes are available for all datasets,
@@ -47,8 +50,9 @@ cleanup_old_models
 
 max_seq_length
     A dict with string:integer pairs. The string must be a valid data key,
-    and the integer specifies the upper bound for this data object. Batches, where the specified data object exceeds
-    the upper bound are discarded. Note that some datasets (e.g ``OggZipDataset``) load and process the data
+    and the integer specifies the upper bound for this data object.
+    During batch construction any sequence where the specified data object exceeds the upper bound are discarded.
+    Note that some datasets (e.g ``OggZipDataset``) load and process the data
     to determine the length, so even for discarded sequences data processing might be performed.
 
 max_seqs
@@ -64,13 +68,4 @@ start_epoch
     An integer or string specifying the epoch to start the training at. The default is 'auto'.
 
 stop_on_nonfinite_train_score
-    If set to ``False``, the training will not be interupted if a single update step has a loss with NaN of Inf
-
-
-
-
-
-
-
-
-
+    If set to ``False``, the training will not be interrupted if a single update step has a loss with NaN of Inf

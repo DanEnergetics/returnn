@@ -11,7 +11,28 @@ RETURNN - RWTH extensible training framework for universal recurrent neural netw
 is a Theano/TensorFlow-based implementation of modern recurrent neural network architectures.
 It is optimized for fast and reliable training of recurrent neural networks in a multi-GPU environment.
 
-Features include:
+The high-level features and goals of RETURNN are:
+
+* **Simplicity**
+
+  * Writing config / code is simple & straight-forward (setting up experiment, defining model)
+  * Debugging in case of problems is simple
+  * Reading config / code is simple (defined model, training, decoding all becomes clear)
+
+* **Flexibility**
+
+  * Allow for many different kinds of experiments / models
+
+* **Efficiency**
+
+  * Training speed
+  * Decoding speed
+
+All items are important for research, decoding speed is esp. important for production.
+
+See our `slides of the Interspeech 2020 tutorial "Efficient and Flexible Implementation of Machine Learning for ASR and MT" with an introduction of the core concepts <https://www-i6.informatik.rwth-aachen.de/publications/download/1154/Zeyer--2020.pdf>`__.
+
+More specific features include:
 
 - Mini-batch training of feed-forward neural networks
 - Sequence-chunking based batch training for recurrent neural networks
@@ -57,12 +78,28 @@ Some recent development changelog can be seen `here <https://github.com/rwth-i6/
     :caption: Getting Started
     :maxdepth: 2
 
-    getting_started/tech_overview
-    getting_started/installation
-    getting_started/basic_usage/basic_usage
+    getting_started/tech_overview.rst
+    getting_started/data.rst
+    getting_started/recurrency.rst
+    getting_started/training.rst
+    getting_started/native_ops.rst
+    getting_started/installation.rst
+    getting_started/basic_usage.rst
     getting_started/framework.rst
     getting_started/faq.rst
-    getting_started/tf_lstm_benchmark
+    getting_started/recent_development.rst
+    getting_started/tf_lstm_benchmark.rst
+
+.. toctree::
+    :hidden:
+    :caption: User Guide
+    :maxdepth: 2
+
+    user_guide/network.rst
+    user_guide/dataset.rst
+    user_guide/recurrent_subnet.rst
+    user_guide/extending_returnn.rst
+
 
 .. toctree::
     :hidden:
@@ -97,7 +134,8 @@ Some recent development changelog can be seen `here <https://github.com/rwth-i6/
     :hidden:
     :caption: Internals
 
-    api
+    api.rst
+    internals/search.rst
 
 
 Refs

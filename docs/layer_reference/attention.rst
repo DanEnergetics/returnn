@@ -4,31 +4,14 @@
 Attention Layers
 ================
 
-Concatenative Attention Layer
------------------------------
-
-.. autoclass:: TFNetworkRecLayer.ConcatAttentionLayer
-    :members:
-    :undoc-members:
-
-Dot-Product Attention Layer
----------------------------
-
-.. autoclass:: TFNetworkRecLayer.DotAttentionLayer
-    :members:
-    :undoc-members:
-
-Gauss Window Attention Layer
-----------------------------
-
-.. autoclass:: TFNetworkRecLayer.GaussWindowAttentionLayer
-    :members:
-    :undoc-members:
+Note that more specific attention layers are deprecated.
+It is recommend to define the attention energy explicitly,
+and then use :class:`returnn.tf.layers.rec.GenericAttentionLayer`.
 
 Generic Attention Layer
 -----------------------
 
-.. autoclass:: TFNetworkRecLayer.GenericAttentionLayer
+.. autoclass:: returnn.tf.layers.rec.GenericAttentionLayer
     :members:
     :undoc-members:
 
@@ -36,10 +19,35 @@ Generic Attention Layer
 Self-Attention Layer
 --------------------
 
-.. autoclass:: TFNetworkRecLayer.SelfAttentionLayer
+.. autoclass:: returnn.tf.layers.rec.SelfAttentionLayer
     :members:
     :undoc-members:
 
 
+Concatenative Attention Layer
+-----------------------------
 
+**Deprecated**
+
+.. autoclass:: returnn.tf.layers.rec.ConcatAttentionLayer
+    :members:
+    :undoc-members:
+
+Dot-Product Attention Layer
+---------------------------
+
+**Deprecated**
+
+.. autoclass:: returnn.tf.layers.rec.DotAttentionLayer
+    :members:
+    :undoc-members:
+
+Gauss Window Attention Layer
+----------------------------
+
+**Deprecated**
+
+.. autoclass:: returnn.tf.layers.rec.GaussWindowAttentionLayer
+    :members:
+    :undoc-members:
 
