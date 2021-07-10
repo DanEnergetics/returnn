@@ -1166,6 +1166,9 @@ class Data(object):
         dtype = "bool"
       elif isinstance(x, numpy.ndarray):
         dtype = str(x.dtype)
+      elif isinstance(x, list):
+        x = numpy.array(x)
+        dtype = str(x.dtype)
       else:
         raise TypeError("cannot handle value %r of type %r" % (x, type(x)))
     shape = x.shape if isinstance(x, numpy.ndarray) else ()

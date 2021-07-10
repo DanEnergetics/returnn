@@ -1357,7 +1357,7 @@ def make_multiend_fast_baum_welch_op(**kwargs):
   :return: op
   :rtype: (tf.Tensor) -> tuple[tf.Tensor]
   """
-  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MultiEndFastBaumWelchOp), **kwargs)
+  maker = OpMaker(OpDescription.from_gen_base(native_op.MultiEndFastBaumWelchOp), **kwargs)
   return maker.make_op()
 
 def make_efficient_multiend_fast_baum_welch_op(**kwargs):
@@ -1365,7 +1365,7 @@ def make_efficient_multiend_fast_baum_welch_op(**kwargs):
   :return: op
   :rtype: (tf.Tensor) -> tuple[tf.Tensor]
   """
-  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MemoryEfficientMultiEndFastBaumWelchOp), **kwargs)
+  maker = OpMaker(OpDescription.from_gen_base(native_op.MemoryEfficientMultiEndFastBaumWelchOp), **kwargs)
   return maker.make_op()
 
 def make_efficient_multiseq_multiend_fast_baum_welch_op(**kwargs):
@@ -1373,7 +1373,7 @@ def make_efficient_multiseq_multiend_fast_baum_welch_op(**kwargs):
   :return: op
   :rtype: (tf.Tensor) -> tuple[tf.Tensor]
   """
-  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MemoryEfficientMultiSeqMultiEndFastBaumWelchOp), **kwargs)
+  maker = OpMaker(OpDescription.from_gen_base(native_op.MemoryEfficientMultiSeqMultiEndFastBaumWelchOp), **kwargs)
   return maker.make_op()
 
 
@@ -1408,7 +1408,7 @@ def make_multiend_margin_fast_baum_welch_op(**kwargs):
   :return: op
   :rtype: (tf.Tensor) -> tuple[tf.Tensor]
   """
-  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MarginMultiEndFastBaumWelchOp), **kwargs)
+  maker = OpMaker(OpDescription.from_gen_base(native_op.MarginMultiEndFastBaumWelchOp), **kwargs)
   return maker.make_op()
 
 def multiend_margin_fast_baum_welch(am_scores, accuracies, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer=None):
@@ -1439,7 +1439,7 @@ def make_efficient_multiend_accuracy_fast_baum_welch_op(**kwargs):
   :return: op
   :rtype: (tf.Tensor) -> tuple[tf.Tensor]
   """
-  maker = OpMaker(OpDescription.from_gen_base(NativeOp.MemoryEfficientMultiEndAccuracyFastBaumWelchOp), **kwargs)
+  maker = OpMaker(OpDescription.from_gen_base(native_op.MemoryEfficientMultiEndAccuracyFastBaumWelchOp), **kwargs)
   return maker.make_op()
 
 

@@ -22,7 +22,7 @@ import returnn.__main__ as rnn
 import returnn.util.task_system as task_system
 import returnn.util.debug as debug
 from returnn.util.task_system import Pickler, Unpickler, numpy_set_unused
-from returnn.util.basic import to_bool, long
+from returnn.util.basic import to_bool, long, BytesIO, PY3
 
 InitTypes = set()
 Verbose = False  # disables all per-segment log messages

@@ -19,7 +19,7 @@ import typing
 from threading import RLock, Thread
 import returnn.util.task_system as task_system
 from returnn.util.task_system import Pickler, Unpickler, numpy_set_unused
-from returnn.util.basic import eval_shell_str, make_hashable, BackendEngine
+from returnn.util.basic import eval_shell_str, make_hashable, BackendEngine, BytesIO, PY3
 from returnn.log import log
 
 

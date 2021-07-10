@@ -5543,7 +5543,7 @@ class ShiftAxisLayer(_ConcatInputLayer):
         self.output.size_placeholder[axis_wob] + size_delta, 0, tf.shape(shifted)[axis])
 
   @classmethod
-  def get_out_data_from_opts(cls, name, amount, axis, pad, sources=(), **kwargs):
+  def get_out_data_from_opts(cls, name, amount, axis, pad=True, sources=(), **kwargs):
     """
     :param str name:
     :param int amount:
@@ -7237,9 +7237,9 @@ class MultiEndFastBaumWelchLayer(_ConcatInputLayer):
     if am_scale != 1:
       am_scores *= am_scale
 
-    from TFUtil import sequence_mask_time_major
+    from returnn.tf.util.basic import sequence_mask_time_major
     seq_mask = sequence_mask_time_major(data.get_sequence_lengths())
-    from TFNativeOp import fast_baum_welch_by_sprint_automata, multiend_fast_baum_welch, multiend_margin_fast_baum_welch
+    from returnn.tf.native_op import fast_baum_welch_by_sprint_automata, multiend_fast_baum_welch, multiend_margin_fast_baum_welch
 
     # calculation of denominator scores
     import os
@@ -8883,7 +8883,7 @@ class LFMMILoss(Loss):
   class_name = "lf_mmi"
   recurrent = True
 
-  def __init__(self, fast_bw_opts, num_sprint_opts=None, prior_file=None, prior_scale=0.0, efficient=False,
+  def __init__(self, fast_bw_opts, num_sprint_opts=None, prior_file=None, prior_scale=0.0, log_prior=True, efficient=False,
                 debug_dump=False, debug_dump_prefix='', am_scale=1, frame_rejection_threshold=0.0,
                 read_gradient=False, discard_silence=True, margin=0.0, **kwargs):
     """
@@ -8902,6 +8902,7 @@ class LFMMILoss(Loss):
     self.read_gradient = read_gradient
     self.discard_silence = discard_silence
     self.margin = margin
+    self.log_prior = log_prior
     from TFUtil import custom_gradient
     custom_gradient.register_generic_loss_and_error_signal()
 
@@ -8929,18 +8930,16 @@ class LFMMILoss(Loss):
         am_scores *= am_scale
       """
       seq_tags = self.base_network.get_seq_tags()
-      # assert self.output_with_activation.is_softmax_act_func()
+      assert self.output_with_activation.is_softmax_act_func()
       output_before_softmax = self.output_with_activation.get_logits()
       if not self.output.is_time_major:
         output_before_softmax = swapaxes(output_before_softmax, self.output.time_dim_axis, self.output.batch_dim_axis)
       output = self.output.get_placeholder_as_time_major()
       if self.debug_dump:
         output = tf.py_func(np_save_wrapper, ["{}nn_".format(self.debug_dump_prefix), seq_tags, output], tf.float32)
-      am_scores = - output
+      am_scores = - tf.log(output)
       if self.am_scale != 1:
         am_scores *= self.am_scale
-      """
-      mlog_output = -self.am_scaling_factor*tf.log(output)
       if self.prior_scale > 0.0:
         import numpy as np
         assert self.prior_file is not None
@@ -8949,8 +8948,9 @@ class LFMMILoss(Loss):
             if line.startswith('<'):
               continue
             prior = tf.constant(np.array(line.split(),dtype=np.float32))
-        mlog_output -= self.prior_scale*prior
-      """
+            if not self.log_prior:
+              prior = - tf.log(prior)
+        am_scores -= self.prior_scale*prior
       from TFUtil import sequence_mask_time_major
       seq_mask = sequence_mask_time_major(self.output_seq_lens)
       from TFNativeOp import fast_baum_welch_by_sprint_automata, multiend_fast_baum_welch, multiend_margin_fast_baum_welch
