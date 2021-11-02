@@ -3764,6 +3764,7 @@ class MultiEndFastBaumWelchOp(NativeOpGenBase):
                                           d_edge_buffer + t * n_edges);
 //      cudaDeviceSynchronize();
 //      HANDLE_LAST_ERROR();
+// TODO: min über d_state_buffer_next und alle werte über threshold auf inf setzen (s. Google) 
       if (dump_alignment and batch_idx %% dump_every == 0) {
         cudaMemcpy(
           d_state_buffer_all + (t + 1u) * n_states, d_state_buffer_next, n_states * sizeof(float),
@@ -4755,7 +4756,6 @@ class MemoryEfficientMultiSeqMultiEndFastBaumWelchOp(NativeOpGenBase):
     // We replace it by a very high number, so that tf.exp(-out) will still result in 0.0.
     n_blocks = (n_frames * n_seqs * n_emissions + n_threads - 1u) / n_threads;
     remove_inf<<<n_blocks, n_threads>>>(d_out, n_frames * n_seqs * n_emissions);
-    //debug_print(context, out, "out");
     #endif
     if (dump_output and batch_idx %% dump_every == 0) {
       write_output_to_file(d_out, d_index, index_stride, pruning, n_frames, n_seqs, n_emissions, batch_idx);
@@ -4777,6 +4777,385 @@ class MemoryEfficientMultiSeqMultiEndFastBaumWelchOp(NativeOpGenBase):
   c_bw_code = None
 
   cpu_support = False  # TODO: fix CPU support...
+
+class PruningMultiEndFastBaumWelchOp(NativeOpGenBase):
+  """
+  inputs:
+    :param am_scores: scores in -log space. 3d (time,batch,dim)
+    :param edges: edges of the graph (from,to,emission_idx,sequence_idx)
+    :param weights: weights of the edges
+  outputs:
+    :param output: Baum-Welch alignment, scores in -log space. 3d (time,batch,dim), like am_scores
+  """
+  in_info = (
+    {"name": "am_scores",         "ndim": 3, "shape": (None,   None,    None), "need_contiguous": True, "gradient": "disconnected"},
+    {"name": "edges",             "ndim": 2, "shape": (None,   None),          "need_contiguous": True, "gradient": "disconnected", "dtype": "int32"},
+    {"name": "weights",           "ndim": 1, "shape": (None,),                 "need_contiguous": True, "gradient": "disconnected"},
+    {"name": "start_states",      "ndim": 1, "shape": (None,),                 "need_contiguous": True, "gradient": "disconnected", "dtype": "int32"},
+    {"name": "end_states",        "ndim": 2, "shape": (None, 2),               "need_contiguous": True, "gradient": "disconnected", "dtype": "int32"},
+    {"name": "end_state_weights", "ndim": 1, "shape": (None,),                 "need_contiguous": True, "gradient": "disconnected"},
+    {"name": "index",             "ndim": 2, "shape": ((0, 0), (0, 1)),        "need_contiguous": True, "gradient": "disconnected"},
+    {"name": "state_buffer",      "ndim": 2, "shape": (2,      None),          "need_contiguous": True, "gradient": "disconnected"},
+    {"name": "pruning",           "ndim": 0, "shape": (),                      "need_contiguous": True, "gradient": "disconnected", "dtype": "float32", "host_memory": True},
+  )
+  out_info = (
+    {"name": "output", "ndim": 3, "shape": ((0, 0), (0, 1), (0, 2)), "need_contiguous": True },
+    {"name": "sums",   "ndim": 2, "shape": ((0, 0), (0, 1)),         "need_contiguous": True },
+  )
+
+  c_extra_support_code = copy.deepcopy(MemoryEfficientMultiSeqMultiEndFastBaumWelchOp.c_extra_support_code)
+  c_extra_support_code.update({
+    "014_reduce_min" : """
+#define FULL_MASK 0xffffffff
+
+__inline__ __device__
+float warp_reduce_min(float val) {
+    for (int offset = warpSize / 2; offset > 0; offset /= 2) {
+        val = min(val, __shfl_down_sync(FULL_MASK, val, offset));
+    }
+    return val;
+}
+
+__inline__ __device__
+float block_reduce_min(float val) {
+    static __shared__ float shared[32]; // Shared mem for 32 partial sums
+    int lane = threadIdx.x % warpSize;
+    int wid  = threadIdx.x / warpSize;
+
+    val = warp_reduce_min(val);   // Each warp performs partial reduction
+    if (lane==0) shared[wid]=val; // Write reduced value to shared memory
+    __syncthreads();              // Wait for all partial reductions
+
+    // read from shared memory only if that warp existed
+    val = (threadIdx.x < blockDim.x / warpSize) ? shared[lane] : INFINITY;
+
+    if (wid==0) val = warp_reduce_min(val); // Final reduce within first warp
+
+    return val;
+}
+
+__global__
+void device_reduce_kernel2d(float* in, float* out, int dim_x) {
+    int seq_idx = blockIdx.y;
+    float val = INFINITY;
+    for (int id = blockIdx.x * blockDim.x + threadIdx.x; id < dim_x; id += gridDim.x * blockDim.x)
+        val = min(val, in[id + dim_x * seq_idx]);
+    val = block_reduce_min(val);
+    if (threadIdx.x == 0)
+        out[blockIdx.x + gridDim.x * blockIdx.y] = val;
+}
+
+void device_reduce2d(float* in, float* out, int dim_x, int dim_y) {
+    int threads = 512;
+    int blocks = min((dim_x + threads - 1) / threads, 1024);
+
+    // reduce blocks
+    device_reduce_kernel2d<<<dim3(blocks, dim_y, 1), threads>>>(in, out, dim_x);
+    if (dim_x < threads) return;
+
+    // reduce last block
+    device_reduce_kernel2d<<<dim3(1, dim_y, 1), 1024>>>(out, out, blocks);
+}
+    """,
+    "101_next_frame" : """
+__global__
+void next_frame_wrapper(bool fwd, unsigned num_edges, unsigned num_seqs, unsigned num_states, unsigned num_emissions,
+        unsigned* sequence_idxs, unsigned* from_buffer, unsigned* to_buffer, float* weight_buffer, unsigned* emission_idxs,
+        float* prev_frame, float* next_frame, float* am_scores, float* min, float pruning) {
+    for (int idx = blockIdx.x * blockDim.x + threadIdx.x; idx < num_edges * num_seqs; idx += blockDim.x * gridDim.x) {
+        unsigned loc_idx = idx % num_edges;
+        unsigned seq_idx = idx / num_edges;
+
+        unsigned from     = from_buffer[loc_idx] + num_states * seq_idx;
+        float    prev_val = prev_frame[from];
+        if (isinf(prev_val)) {
+            continue;
+        } else if (prev_val > min[seq_idx] + pruning) {
+            continue;
+        }
+        
+        unsigned to           = to_buffer    [loc_idx] + num_states * seq_idx;
+        unsigned emission_idx = emission_idxs[loc_idx];
+        float    edge_weight  = weight_buffer[loc_idx];
+
+        float val = prev_val + edge_weight + am_scores[seq_idx * num_emissions + emission_idx];
+
+        atomic_prob_add(next_frame + to, val);
+    }
+}
+    """,
+    "103_prev_frame" : """
+__global__
+void prev_frame(unsigned num_edges, unsigned num_seqs, unsigned num_states, unsigned num_emissions,
+                unsigned* sequence_idxs, unsigned* from_buffer, unsigned* to_buffer, float* weight_buffer, unsigned* emission_idxs,
+                float* prev_frame_fw, float* prev_frame_bw, float* next_frame_bw, float* am_scores, float* out,
+                float* min, float pruning) {
+    unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned loc_idx = idx % num_edges;
+    unsigned seq_idx = idx / num_edges;
+
+    if (idx >= num_edges * num_seqs) {
+        return;
+    }
+
+    unsigned from     = from_buffer  [loc_idx] + num_states * seq_idx;
+    unsigned to       = to_buffer    [loc_idx] + num_states * seq_idx;
+    float    fwd_val  = prev_frame_fw[from];
+    float    bwd_val  = prev_frame_bw[to];
+    if (isinf(bwd_val) || bwd_val > min[seq_idx] + pruning) {
+        return;
+    }
+
+    unsigned emission_idx = emission_idxs[loc_idx];
+    float    edge_weight  = weight_buffer[loc_idx];
+
+    float val = bwd_val + edge_weight + am_scores[seq_idx * num_emissions + emission_idx];
+
+    atomic_prob_add(next_frame_bw + from, val);
+    if (isinf(fwd_val)) {
+        return;
+    }
+
+    val += fwd_val;
+    atomic_prob_add(out + seq_idx * num_emissions + emission_idx, val);
+}
+    """
+  })
+
+  c_fw_code = """
+    // am_scores, edges, weights, start_states, end_states, end_state_weights, index, state_buffer* = input_names (*: inplace)
+    // output = output_names
+    assert(n_inputs  == 8);
+    assert(n_outputs == 2);
+    Ndarray* am_scores         = inputs[0];
+    Ndarray* edges             = inputs[1];
+    Ndarray* weights           = inputs[2];
+    Ndarray* start_states      = inputs[3];
+    Ndarray* end_states        = inputs[4];
+    Ndarray* end_state_weights = inputs[5];
+    Ndarray* index             = inputs[6];
+    Ndarray* state_buffer      = inputs[7];
+    float pruning              = (float) Ndarray_DEV_DATA_float32_scalar(inputs[8]);
+    Ndarray* out               = *outputs[0];
+    Ndarray* sum_output        = *outputs[1];
+
+    assert(Ndarray_DIMS(am_scores)[0] == Ndarray_DIMS(out)[0]);
+    assert(Ndarray_DIMS(am_scores)[1] == Ndarray_DIMS(out)[1]);
+    assert(Ndarray_DIMS(am_scores)[2] == Ndarray_DIMS(out)[2]);
+//    assert(Ndarray_DIMS(am_scores)[1] == Ndarray_DIMS(end_states)[0]);
+
+    assert(Ndarray_DIMS(sum_output)[0] == Ndarray_DIMS(am_scores)[0]);
+    assert(Ndarray_DIMS(sum_output)[1] == Ndarray_DIMS(am_scores)[1]);
+
+    bool            dump_alignment = false;
+    bool            dump_output    = false;
+    unsigned        dump_every = 1u;
+    static unsigned batch_idx  = 0u;
+    // float           pruning    = 10.f;
+
+    unsigned* d_from              = reinterpret_cast<unsigned*>(Ndarray_DEV_DATA_int32(edges) + 0 * Ndarray_STRIDE(edges, 0));
+    unsigned* d_to                = reinterpret_cast<unsigned*>(Ndarray_DEV_DATA_int32(edges) + 1 * Ndarray_STRIDE(edges, 0));
+    unsigned* d_emission_idxs     = reinterpret_cast<unsigned*>(Ndarray_DEV_DATA_int32(edges) + 2 * Ndarray_STRIDE(edges, 0));
+    unsigned* d_sequence_idxs     = reinterpret_cast<unsigned*>(Ndarray_DEV_DATA_int32(edges) + 3 * Ndarray_STRIDE(edges, 0));
+    float*    d_weights           = Ndarray_DEV_DATA(weights);
+    float*    d_am_scores         = Ndarray_DEV_DATA(am_scores);
+    unsigned* d_start_states      = reinterpret_cast<unsigned*>(Ndarray_DEV_DATA_int32(start_states));
+    unsigned* d_end_states        = reinterpret_cast<unsigned*>(Ndarray_DEV_DATA_int32(end_states));
+    float*    d_end_state_weights = Ndarray_DEV_DATA(end_state_weights);
+    float*    d_index             = Ndarray_DEV_DATA(index);
+//    float*    d_state_buffer      = Ndarray_DEV_DATA(state_buffer) + 0 * Ndarray_STRIDE(state_buffer, 0);
+//    float*    d_state_buffer_prev = d_state_buffer;
+//    float*    d_state_buffer_next = Ndarray_DEV_DATA(state_buffer) + 1 * Ndarray_STRIDE(state_buffer, 0);
+    float*    d_out               = Ndarray_DEV_DATA(out);
+    float*    d_sum_output        = Ndarray_DEV_DATA(sum_output);
+
+    unsigned n_frames       = Ndarray_DIMS(am_scores)[0];
+    unsigned n_frame_chunks = static_cast<unsigned>(ceil(sqrt(n_frames)));
+    unsigned n_seqs         = Ndarray_DIMS(am_scores)[1];
+    unsigned n_emissions    = Ndarray_DIMS(am_scores)[2];
+    unsigned n_states       = Ndarray_DIMS(state_buffer)[1] / n_seqs;
+    unsigned n_edges        = Ndarray_DIMS(edges)[1];
+    unsigned n_start_states = Ndarray_DIMS(start_states)[0];
+    unsigned n_end_states   = Ndarray_DIMS(end_states)[0];
+    unsigned n_threads      = 1024u;
+    unsigned n_blocks       = (n_edges * n_seqs + n_threads - 1) / n_threads;
+    unsigned n_sblocks      = (n_states * n_seqs + n_threads - 1) / n_threads;
+
+    unsigned frame_stride    = Ndarray_STRIDE(am_scores, 0);
+    unsigned sequence_stride = Ndarray_STRIDE(am_scores, 1);
+    unsigned index_stride    = Ndarray_STRIDE(index, 0);
+
+    assert(n_frames > 0);
+
+    // initialize state checkpoint buffer
+    float* d_state_buffer_checkpoints = reinterpret_cast<float*>(device_malloc(2 * n_states * n_seqs * n_frame_chunks * sizeof(float)));
+    cudaDeviceSynchronize();
+    HANDLE_LAST_ERROR();
+
+    unsigned n_fill_blocks = (n_states * n_seqs * n_frame_chunks + n_threads - 1u) / n_threads;
+    fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_checkpoints, 0.0f, n_states * n_seqs * n_frame_chunks);
+    cudaDeviceSynchronize();
+    HANDLE_LAST_ERROR();
+    // std::cout << "Init state buffer successful." << std::endl;
+
+    // initialize state working buffer
+    float* d_state_buffer_prev    = reinterpret_cast<float*>(device_malloc(n_states * n_seqs * sizeof(float)));
+    float* d_state_buffer_next    = reinterpret_cast<float*>(device_malloc(n_states * n_seqs * sizeof(float)));
+    float* d_state_buffer_working = reinterpret_cast<float*>(device_malloc(n_states * n_seqs * n_frame_chunks * sizeof(float)));
+    fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_working, 0.0f, n_states * n_seqs * n_frame_chunks);
+    cudaDeviceSynchronize();
+    HANDLE_LAST_ERROR();
+    // std::cout << "Init working state buffer successful." << std::endl;
+
+    // initialize the state buffer
+    n_fill_blocks = (n_states * n_seqs + n_threads - 1u) / n_threads;
+    fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_prev, std::numeric_limits<float>::infinity(), n_states * n_seqs);
+    cudaDeviceSynchronize();
+    HANDLE_LAST_ERROR();
+    set_start_states<<<1, n_start_states * n_seqs>>>(d_state_buffer_prev, d_start_states, n_start_states, n_states);
+    cudaDeviceSynchronize();
+    HANDLE_LAST_ERROR();
+    // std::cout << "Init fwd / bwd state buffer successful." << std::endl;
+
+    // initialize full state buffer (only used to dump the alignment)
+    float* d_state_buffer_all = NULL;
+    if (dump_alignment and batch_idx %% dump_every == 0) {
+        d_state_buffer_all = reinterpret_cast<float*>(device_malloc(n_states * n_seqs * (n_frames + 1u) * sizeof(float)));
+        cudaDeviceSynchronize();
+        HANDLE_LAST_ERROR();
+        cudaMemcpy(d_state_buffer_all, d_state_buffer_prev, n_states * n_seqs * sizeof(float), cudaMemcpyDeviceToDevice);
+        HANDLE_LAST_ERROR();
+    }
+    // std::cout << "Init state buffer all successful." << std::endl;
+
+    float* d_min_output;
+    cudaMallocManaged(&d_min_output, n_seqs * n_threads * sizeof(float));
+    float pruning_factor = pruning;
+
+    // fwd pass
+    for (unsigned t = 0u; t <= ((n_frames - 1) / n_frame_chunks) * n_frame_chunks; t++) {
+        fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_next, std::numeric_limits<float>::infinity(), n_states * n_seqs);
+        device_reduce2d(d_state_buffer_prev, d_min_output, n_states, n_seqs);
+        cudaDeviceSynchronize();
+        HANDLE_LAST_ERROR();
+        next_frame_wrapper<<<n_blocks, n_threads>>>(
+            true, n_edges, n_seqs, n_states, sequence_stride, d_sequence_idxs, 
+            d_from, d_to, d_weights, d_emission_idxs, d_state_buffer_prev, d_state_buffer_next, d_am_scores + t * frame_stride,
+            d_min_output, pruning
+        );
+        cudaDeviceSynchronize();
+        HANDLE_LAST_ERROR();
+
+        // Every n_frame_chunks frames we save the state buffer
+        if (t %% n_frame_chunks == 0) {
+            cudaMemcpy(d_state_buffer_checkpoints + (t / n_frame_chunks) * n_states * n_seqs, d_state_buffer_prev, n_states * n_seqs * sizeof(float), cudaMemcpyDeviceToDevice);
+            cudaDeviceSynchronize();
+            HANDLE_LAST_ERROR();
+        }
+
+        if (dump_alignment and batch_idx %% dump_every == 0) {
+            cudaMemcpy(d_state_buffer_all + (t + 1u) * n_states * n_seqs, d_state_buffer_next, n_states * n_seqs * sizeof(float), cudaMemcpyDeviceToDevice);
+        }
+        std::swap(d_state_buffer_prev, d_state_buffer_next);
+    }
+
+    // std::cout << "Fwd pass successful." << std::endl;
+
+    // bwd pass
+    unsigned n_fill_blocks2 = (n_frames * n_seqs * n_emissions + n_threads - 1u) / n_threads;
+    fill_array<<<n_fill_blocks2, n_threads>>>(d_out, std::numeric_limits<float>::infinity(), n_frames * n_seqs * n_emissions);
+    cudaDeviceSynchronize();
+    HANDLE_LAST_ERROR();
+
+    const unsigned n_end_state_blocks = (n_end_states * n_seqs + n_threads - 1u) / n_threads;
+    const unsigned n_end_state_threads = min(n_threads, n_end_states * n_seqs);
+    fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_prev, std::numeric_limits<float>::infinity(), n_states * n_seqs);
+    // cudaDeviceSynchronize();
+    // HANDLE_LAST_ERROR();
+    for (unsigned t = n_frames; t > 0; t--) {
+        cudaDeviceSynchronize(); HANDLE_LAST_ERROR();
+        // std::cerr << "bwd_frame " << t << std::endl;
+        if (t == n_frames || t %% n_frame_chunks == 0){
+            // Recalculate all the states
+            cudaMemcpy(d_state_buffer_working, d_state_buffer_checkpoints + ((t - 1u) / n_frame_chunks) * n_states * n_seqs, n_states * n_seqs * sizeof(float), cudaMemcpyDeviceToDevice);
+            cudaDeviceSynchronize(); HANDLE_LAST_ERROR();
+            for (unsigned tau = ((t - 1u) / n_frame_chunks) * n_frame_chunks; tau < (t-1); tau++){
+                // std::cerr << tau << " ";
+                device_reduce2d(d_state_buffer_working + (tau %% n_frame_chunks) * n_states * n_seqs, d_min_output, n_states, n_seqs);
+                fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_working + ((tau + 1u) %% n_frame_chunks) * n_states * n_seqs , HOST_INF_F, n_states * n_seqs);
+                // fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_working + (tau %% n_frame_chunks) * n_states * n_seqs , std::numeric_limits<float>::infinity(), n_states * n_seqs);
+                cudaDeviceSynchronize(); HANDLE_LAST_ERROR();
+                next_frame_wrapper<<<n_blocks, n_threads>>>(
+                    true, n_edges, n_seqs, n_states, sequence_stride, d_sequence_idxs, d_from, d_to, d_weights, d_emission_idxs, 
+                    d_state_buffer_working + (tau        %% n_frame_chunks) * n_states * n_seqs,
+                    d_state_buffer_working + ((tau + 1u) %% n_frame_chunks) * n_states * n_seqs, 
+                    d_am_scores + tau * frame_stride, d_min_output, pruning_factor
+                );
+                cudaDeviceSynchronize(); HANDLE_LAST_ERROR();
+                if (dump_alignment and batch_idx %% dump_every == 0)
+                    cudaMemcpy(d_state_buffer_all + (tau + 1u) * n_states * n_seqs, d_state_buffer_working + ((tau+1u) %% n_frame_chunks) * n_states * n_seqs, n_states * n_seqs * sizeof(float), cudaMemcpyDeviceToDevice);
+            } // Done recalculating all the states
+            // std::cerr << std::endl;
+        }
+        // // std::cout << "index: ";
+        init_bwd_state_buffer<<<n_end_state_blocks, n_end_state_threads>>>(t - 1, n_frames - 1, n_end_states, n_seqs, n_states, index_stride, d_state_buffer_prev, d_end_states, d_end_state_weights, d_index);
+        cudaDeviceSynchronize(); HANDLE_LAST_ERROR();
+        // HANDLE_LAST_ERROR();
+        if (dump_alignment and batch_idx %% dump_every == 0) {
+            custom_saxpy<<<n_sblocks, n_threads>>>(d_state_buffer_prev, d_state_buffer_all + t * n_states * n_seqs, n_states * n_seqs);
+        }
+        fill_array<<<n_fill_blocks, n_threads>>>(d_state_buffer_next, std::numeric_limits<float>::infinity(), n_states * n_seqs);
+        device_reduce2d(d_state_buffer_prev, d_min_output, n_states, n_seqs);
+        cudaDeviceSynchronize(); HANDLE_LAST_ERROR();
+        prev_frame<<<n_blocks, n_threads>>>(
+            n_edges, n_seqs, n_states, sequence_stride,
+            d_sequence_idxs, d_from, d_to, d_weights, d_emission_idxs,
+            d_state_buffer_working + ((t - 1) %% n_frame_chunks) * n_states * n_seqs,
+            d_state_buffer_prev, d_state_buffer_next, d_am_scores + (t - 1) * frame_stride,
+            d_out + (t - 1) * frame_stride, d_min_output, pruning_factor
+        );
+        cudaDeviceSynchronize(); HANDLE_LAST_ERROR();
+        std::swap(d_state_buffer_prev, d_state_buffer_next);
+    }
+    // std::cout << "Bwd pass successful." << std::endl;
+
+    if (dump_alignment and batch_idx %% dump_every == 0) {
+        float alpha = 1.0f;
+        custom_saxpy<<<n_sblocks, n_threads>>>(d_state_buffer_prev, d_state_buffer_all, n_states * n_seqs);
+    }
+
+    // dump alignment
+    if (dump_alignment and batch_idx %% dump_every == 0) {
+        write_alignment_to_file(d_state_buffer_all, d_index, index_stride, d_start_states, n_states * n_seqs, pruning, n_frames, n_seqs, batch_idx);
+    }
+
+    // normalize at each time frame
+    normalize<<<n_frames, n_seqs>>>(d_out, frame_stride, n_seqs, sequence_stride, d_sum_output);
+    cudaDeviceSynchronize();
+    HANDLE_LAST_ERROR();
+    #if TENSORFLOW
+        n_blocks = (n_frames * n_seqs * n_emissions + n_threads - 1u) / n_threads;
+        remove_inf<<<n_blocks, n_threads>>>(d_out, n_frames * n_seqs * n_emissions);
+    #endif
+    if (dump_output and batch_idx %% dump_every == 0) {
+        write_output_to_file(d_out, d_index, index_stride, pruning, n_frames, n_seqs, n_emissions, batch_idx);
+    }
+    // free buffers
+    device_free(d_state_buffer_prev       );
+    device_free(d_state_buffer_next       );
+    device_free(d_state_buffer_checkpoints);
+    device_free(d_state_buffer_working    );
+
+    if (d_state_buffer_all != NULL) {
+        device_free(d_state_buffer_all);
+    }
+    // std::cout << "All passed." << std::endl;
+    batch_idx++;
+  """
+  c_bw_code = None
+
+  cpu_support = False  # TODO: fix CPU support...
+
 
 class SegmentFastBaumWelchOp(NativeOpGenBase):
   """
@@ -5290,7 +5669,7 @@ class SegmentFastBaumWelchOp(NativeOpGenBase):
     //dump_to_file_3d(d_am_scores,     n_seg_frames,        n_batches,    n_emissions, "dump/am_scores.dump");
     //dump_to_file_3d(d_out,           n_seg_frames,        n_batches,    n_emissions, "dump/targets.dump");
 
-    if (dump_targets and iter %% dump_targets_interval == 0) {
+    if (dump_targets and iter %%% dump_targets_interval == 0) {
       std::stringstream ss;
       ss << "dump/targets_" << iter << ".dump";
       dump_to_file_3d(d_out, n_seg_frames, n_batches, n_emissions, ss.str());

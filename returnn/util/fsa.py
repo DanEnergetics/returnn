@@ -1256,7 +1256,7 @@ def fast_bw_fsa_staircase(seq_lens, with_loop=False, max_skip=None, start_max_sk
     start_end_states=numpy.array(start_end_states).transpose())
 
 
-def loadWfst(filename):
+def load_wfst(filename):
   import xml.etree.ElementTree as ET
 
   tree = ET.parse(filename)

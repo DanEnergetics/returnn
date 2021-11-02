@@ -1376,8 +1376,16 @@ def make_efficient_multiseq_multiend_fast_baum_welch_op(**kwargs):
   maker = OpMaker(OpDescription.from_gen_base(native_op.MemoryEfficientMultiSeqMultiEndFastBaumWelchOp), **kwargs)
   return maker.make_op()
 
+def make_pruning_multiend_fast_baum_welch_op(**kwargs):
+  """
+  :return: op
+  :rtype: (tf.Tensor) -> tuple[tf.Tensor]
+  """
+  maker = OpMaker(OpDescription.from_gen_base(native_op.PruningMultiEndFastBaumWelchOp), **kwargs)
+  return maker.make_op()
 
-def multiend_fast_baum_welch(am_scores, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer=None, efficient=False):
+
+def multiend_fast_baum_welch(am_scores, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer=None, efficient=False, pruning=False):
   """
   :param tf.Tensor am_scores: (time, batch, dim), in -log space
   :param tf.Tensor edges: (4,num_edges), edges of the graph (from,to,emission_idx,sequence_idx)
@@ -1389,7 +1397,12 @@ def multiend_fast_baum_welch(am_scores, edges, weights, start_states, end_states
   :return: (fwdbwd, obs_scores), fwdbwd is (time, batch, dim), obs_scores is (time, batch), in -log space
   :rtype: (tf.Tensor, tf.Tensor)
   """
-  if efficient > 1:
+  extra_args = ()
+  if pruning:
+    op = make_pruning_multiend_fast_baum_welch_op()
+    # pruning = np.float32(pruning)
+    extra_args += (pruning,)
+  elif efficient > 1:
     print("Warning: experimental multiseq op is used")
     op = make_efficient_multiseq_multiend_fast_baum_welch_op()
   elif efficient:
@@ -1400,7 +1413,7 @@ def multiend_fast_baum_welch(am_scores, edges, weights, start_states, end_states
   if state_buffer is None:
     last_state_idx = tf.reduce_max(end_states[:,1])  # see get_automata_for_batch
     state_buffer = tf.zeros((2, (last_state_idx + 1)*am_scores.shape[1]))
-  fwdbwd, obs_scores = op(am_scores, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer)
+  fwdbwd, obs_scores = op(am_scores, edges, weights, start_states, end_states, end_state_weights, float_idx, state_buffer, *extra_args)
   return fwdbwd, obs_scores
 
 def make_multiend_margin_fast_baum_welch_op(**kwargs):

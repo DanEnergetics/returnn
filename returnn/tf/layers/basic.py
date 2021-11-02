@@ -7099,7 +7099,7 @@ class FastBaumWelchLayer(_ConcatInputLayer):
   recurrent = True
 
   def __init__(self, align_target, align_target_key=None,
-               ctc_opts=None, sprint_opts=None,
+               ctc_opts=None, sprint_opts=None, filename=None,
                input_type="log_prob",
                tdp_scale=1.0, am_scale=1.0, min_prob=0.0,
                staircase_seq_len_source=None,
@@ -7173,6 +7173,38 @@ class FastBaumWelchLayer(_ConcatInputLayer):
       from returnn.tf.native_op import fast_baum_welch_staircase
       fwdbwd, obs_scores = fast_baum_welch_staircase(
         am_scores=am_scores, seq_lens=staircase_seq_len_source.output.get_sequence_lengths())
+    elif align_target == "file":
+      import os, pickle
+      assert os.path.exists(filename)
+      # assert data.get_sequence_lengths().shape[0] == 1, "Only single sequences supported for now"
+      fsas = pickle.load(open(filename, 'rb'))
+      seq_tags = self.network.get_seq_tags()
+      def py_get_fsa_from_tags(tags):
+        """
+        :param dict[str] fsas:
+        :param list[str] tags:
+        :return: (edges, weights, start_end_states)
+        :rtype: (numpy.ndarray, numpy.ndarray, numpy.ndarray)
+        """
+        assert len(tags) == 1, "Multiple sequences not supported yet"
+        tag = tags[0]
+        segment_name = tag.decode('utf-8')
+        edges, weights, start_end_states = fsas[segment_name]
+        edges = edges.astype("int32")
+        weights = weights.astype("float32")
+        start_end_states = start_end_states.astype("int32")
+        return edges, weights, start_end_states 
+      seq_tags.set_shape((None,))  # (batch,)
+      edges, weights, start_end_states = tf_compat.v1.py_func(
+        py_get_fsa_from_tags, [seq_tags], [tf.int32, tf.float32, tf.int32],
+        name="get_fsa_from_file_and_tags")
+      from returnn.tf.native_op import fast_baum_welch
+      from returnn.tf.util.basic import sequence_mask_time_major
+      seq_mask = sequence_mask_time_major(data.get_sequence_lengths())
+      fwdbwd, obs_scores = fast_baum_welch(
+        am_scores=am_scores, float_idx=seq_mask,
+        edges=edges, weights=weights, start_end_states=start_end_states
+      )
     else:
       raise Exception("%s: invalid align_target %r" % (self, align_target))
     loss = obs_scores[0]  # [batch]
@@ -7210,9 +7242,9 @@ class MultiEndFastBaumWelchLayer(_ConcatInputLayer):
   layer_class = "multi_end_fast_bw"
   recurrent = True
 
-  def __init__(self, fsa_source, efficient=False, debug_dump=False, debug_dump_prefix='', 
+  def __init__(self, fsa_source, efficient=False, debug_dump=False, debug_dump_prefix='',
                input_type="log_prob", am_scale=1, frame_rejection_threshold=0.0, min_prob=0.0,
-               read_gradient=False, discard_silence=True, margin=0.0, **kwargs):
+               read_gradient=False, discard_silence=True, margin=0.0, pruning=False, **kwargs):
     """
     :param dict[str] sprint_opts:
     """
@@ -7242,12 +7274,12 @@ class MultiEndFastBaumWelchLayer(_ConcatInputLayer):
     from returnn.tf.native_op import fast_baum_welch_by_sprint_automata, multiend_fast_baum_welch, multiend_margin_fast_baum_welch
 
     # calculation of denominator scores
-    import os
-    from Fsa import loadWfst
+    import os, numpy
+    from Fsa import load_wfst
     assert isinstance(fsa_source, str) and os.path.exists(fsa_source), \
       "FSA source path not specified correctly or non-existent."
     #TODO: This only works for single sequence batches.
-    single_wfst = loadWfst(fsa_source)
+    single_wfst = load_wfst(fsa_source)
     if margin == 0.0:
       fwdbwd, obs_scores = multiend_fast_baum_welch(
         am_scores = am_scores,
@@ -7257,8 +7289,9 @@ class MultiEndFastBaumWelchLayer(_ConcatInputLayer):
         end_states = single_wfst["end_states"],
         end_state_weights = single_wfst["end_state_weigths"],
         float_idx=seq_mask,
-        state_buffer = tf.zeros((2, single_wfst["num_states"]*tf.shape(am_scores)[1])),
-        efficient = efficient)
+        state_buffer = tf.zeros((2, single_wfst["num_states"] * tf.shape(am_scores)[1])),
+        efficient = efficient,
+        pruning = numpy.float32(pruning))
     else:
       fwdbwd, obs_scores = multiend_margin_fast_baum_welch(
         am_scores=am_scores,

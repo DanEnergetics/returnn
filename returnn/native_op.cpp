@@ -68,6 +68,7 @@ template<> DEV_FUNC HOST_FUNC const char* _format_for_type(const double&) { retu
 template<> DEV_FUNC HOST_FUNC const char* _format_for_type(const long double&) { return "%Lf"; }
 
 
+#define HOST_INF_F std::numeric_limits<float>::infinity()
 
 #if CUDA
 #define elem_atomic_add(x, v) atomicAdd(x, v)
@@ -157,6 +158,7 @@ The BLAS functions expect the inputs in column-major and return in column-major.
 #define Ndarray_DEV_DATA(x) ((float*) (x)->tensor_data().data())
 #define Ndarray_DEV_DATA_int32(x) ((int32_t*) (x)->tensor_data().data())
 #define Ndarray_DEV_DATA_int32_scalar(x) (x)->scalar<int32>()()
+#define Ndarray_DEV_DATA_float32_scalar(x) (x)->scalar<float>()()
 #define Ndarray_HOST_DIMS(x) DimsAccessor(x)
 #define Ndarray_DIMS Ndarray_HOST_DIMS
 #define Ndarray_NDIM(x) (x)->dims()
