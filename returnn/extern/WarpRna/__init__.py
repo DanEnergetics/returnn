@@ -86,9 +86,9 @@ def rna_loss(log_probs, labels, input_lengths, label_lengths, blank_label=0):
   * The label reserved for the blank symbol should be label 0.
   """
   init_warprna()
-  loss, _ = _tf_mod.warp_rna(log_probs, labels, input_lengths,
+  loss, grad = _tf_mod.warp_rna(log_probs, labels, input_lengths,
                              label_lengths, tf.reduce_min(label_lengths), blank_label)
-  return loss
+  return loss, grad
 
 
 @ops.RegisterGradient("WarpRNA")
