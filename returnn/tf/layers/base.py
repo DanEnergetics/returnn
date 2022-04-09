@@ -2263,7 +2263,7 @@ class Loss(object):
       self.target_seq_lens = None
       self.loss_norm_factor = 1.0
       if self.output.have_time_axis():
-        self.output_seq_lens = output.get_sequence_lengths()
+        self.output_seq_lens = output.get_sequence_lengths() if not target else target.get_sequence_lengths()
         time_and_batch_dims = (self.output.time_dim_axis, self.output.batch_dim_axis)
         assert time_and_batch_dims in [(0, 1), (1, 0)], (
           "output time-batch-dim unexpected: %r (target %r)" % (self.output, self.target))

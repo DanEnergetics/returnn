@@ -4838,6 +4838,7 @@ class WeightedSumLayer(_ConcatInputLayer):
     # Now merge all other_axes together, and add one new axis at the end, so that we get the shape
     # [new_batch_dim] + [shape(x)[a] for a in axes] + [1].
     x_shape = tf.shape(x)
+    x_shape_alt = x.shape
     new_batch_dim = tf.reduce_prod(x_shape[:len(other_axes)])
     axes_shape = [x_shape[i] for i in range(len(other_axes), self.input_data.batch_ndim)]
     x = tf.reshape(x, shape=[new_batch_dim] + axes_shape + [1])
@@ -4862,7 +4863,10 @@ class WeightedSumLayer(_ConcatInputLayer):
     else:  # not keep_dims
       # We expect that all the remaining shape of the axes can be reduced/squeezed, i.e. is all 1.
       # Thus, we can reshape it to just the shape of the other_axes.
-      y = tf.reshape(y, shape=[x_shape[i] for i in range(len(other_axes))])
+      # print(x_shape_alt)
+      y = tf.ensure_shape(y, shape=[x_shape[i] for i in range(len(other_axes))])
+      # y = tf.ensure_shape(y, shape=[x_shape_alt[i] for i in range(len(other_axes))])
+      # y = tf.ensure_shape(y, shape=x_shape[:len(other_axes)])
       # The axes are all in the right order already now, so no need to permute/transpose the axes.
       # We are ready.
       self.output.placeholder = y
@@ -7100,7 +7104,7 @@ class FastBaumWelchLayer(_ConcatInputLayer):
 
   def __init__(self, align_target, align_target_key=None,
                ctc_opts=None, sprint_opts=None, filename=None,
-               input_type="log_prob",
+               input_type="log_prob", tdps=None,
                tdp_scale=1.0, am_scale=1.0, min_prob=0.0,
                staircase_seq_len_source=None,
                **kwargs):
@@ -7110,6 +7114,7 @@ class FastBaumWelchLayer(_ConcatInputLayer):
     :param dict[str] ctc_opts: used for align_target "ctc"
     :param dict[str] sprint_opts: used for Sprint (RASR) for align_target "sprint"
     :param str input_type: "log_prob" or "prob"
+    :param LayerBase|None tdps: trainable transition parameters as log probs
     :param float tdp_scale:
     :param float am_scale:
     :param float min_prob: clips the minimum prob (value in [0,1])
@@ -7161,14 +7166,42 @@ class FastBaumWelchLayer(_ConcatInputLayer):
     elif align_target == "sprint":
       from returnn.tf.util.basic import sequence_mask_time_major
       seq_mask = sequence_mask_time_major(data.get_sequence_lengths())
-      from returnn.tf.native_op import fast_baum_welch_by_sprint_automata
       seq_tags = self.network.get_seq_tags()
-      fwdbwd, obs_scores = fast_baum_welch_by_sprint_automata(
-        sprint_opts=sprint_opts,
-        tdp_scale=tdp_scale,
-        am_scores=am_scores,
-        float_idx=seq_mask,
-        tags=seq_tags)
+      if tdps is None:
+        from returnn.tf.native_op import fast_baum_welch_by_sprint_automata
+        fwdbwd, obs_scores = fast_baum_welch_by_sprint_automata(
+          sprint_opts=sprint_opts,
+          tdp_scale=tdp_scale,
+          am_scores=am_scores,
+          float_idx=seq_mask,
+          tags=seq_tags)
+      else:
+        from returnn.tf.native_op import fast_baum_welch_tdps_by_sprint_automata
+        tdps_layer = tdps
+        tdps = tdps.output
+        assert tdps.batch_shape == (am_scores.shape[-1], 2), "TDPs must have shape (dim, 2) for fwd and loop probabilities"
+        fwdbwd, grad_tdps, obs_scores = fast_baum_welch_tdps_by_sprint_automata(
+          sprint_opts=sprint_opts,
+          tdp_scale=tdp_scale,
+          am_scores=am_scores,
+          tdps=-tdps.placeholder,
+          float_idx=seq_mask,
+          tags=seq_tags)
+        # make grad of tdps accessible as sub layer
+        name="%s/%s" % (self.name, "tdps")
+        # tdps_out = tdps.copy(name)
+        tdps_out = tdps.copy_add_batch_dim(0) 
+        tdps_out.placeholder = tf.exp(-grad_tdps)
+        tdps_out.sanity_check()
+        layer = InternalLayer(
+          name, network=self.network,
+          output=tdps_out,
+          sources=self.sources + [tdps_layer]
+        )
+        # layer.output.placeholder = tf.exp(-grad_tdps)
+        # layer.output.size_placeholder = tdps.copy_add_batch_dim(0).size_placeholder.copy()
+        layer.output_loss = obs_scores[0]
+        self._sub_layers = {"tdps": layer}
     elif align_target == "staircase":
       from returnn.tf.native_op import fast_baum_welch_staircase
       fwdbwd, obs_scores = fast_baum_welch_staircase(
@@ -7223,6 +7256,8 @@ class FastBaumWelchLayer(_ConcatInputLayer):
     super(FastBaumWelchLayer, cls).transform_config_dict(d, network=network, get_layer=get_layer)
     if d.get("staircase_seq_len_source"):
       d["staircase_seq_len_source"] = get_layer(d["staircase_seq_len_source"])
+    if d.get("tdps"):
+      d["tdps"] = get_layer(d["tdps"])
 
   @classmethod
   def get_out_data_from_opts(cls, name, sources, **kwargs):
@@ -7232,6 +7267,32 @@ class FastBaumWelchLayer(_ConcatInputLayer):
     :rtype: Data
     """
     return get_concat_sources_data_template(sources, name="%s_output" % name).copy_as_time_major()
+  
+  def get_sub_layer(self, layer_name):
+    """
+    :param str layer_name
+    :rtype: LayerBase|None
+    """
+    return self._sub_layers.get(layer_name, None)
+  
+  @classmethod
+  def get_sub_layer_out_data_from_opts(cls, layer_name, parent_layer_kwargs):
+    """
+    :param str layer_name: name of the sub_layer (right part of '/' separated path)
+    :param dict[str] parent_layer_kwargs: kwargs for the parent layer (as kwargs in cls.get_out_data_from_opts())
+    :return: Data template, network and the class type of the sub-layer
+    :rtype: (Data, TFNetwork, type)|None
+    """
+    tdps_layer = parent_layer_kwargs.get("tdps", None)
+    if not tdps_layer:
+      return
+    assert isinstance(tdps_layer, LayerBase)
+    if layer_name not in {"tdps"}:
+      return None
+    name = parent_layer_kwargs.get("name", "<unknown>")
+    out = tdps_layer.output.copy(name="%s/%s_output" % (name, layer_name))
+    out = out.copy_add_batch_dim(0)
+    return out, parent_layer_kwargs["network"], InternalLayer
 
 
 class MultiEndFastBaumWelchLayer(_ConcatInputLayer):
@@ -9087,7 +9148,7 @@ class ViaLayerLoss(Loss):
   recurrent = True
   need_target = False
 
-  def __init__(self, error_signal_layer=None, align_layer=None, loss_wrt_to_act_in=False, **kwargs):
+  def __init__(self, error_signal_layer=None, align_layer=None, loss_wrt_to_act_in=False, loss_layer=None, **kwargs):
     """
     :param LayerBase error_signal_layer:
     :param LayerBase align_layer:
@@ -9106,8 +9167,10 @@ class ViaLayerLoss(Loss):
     assert error_signal_layer or align_layer
     layer = (error_signal_layer or align_layer)
     assert isinstance(layer, LayerBase)
-    assert layer.output_loss is not None
-    self._loss_value = layer.output_loss
+    # assert layer.output_loss is not None
+    # assert loss_layer or layer.output_loss
+    assert (loss_layer is None) != (layer.output_loss is None)
+    self._loss_value = loss_layer.output.placeholder if loss_layer is not None else layer.output_loss
     from returnn.tf.util.basic import custom_gradient
     custom_gradient.register_generic_loss_and_error_signal()
 
@@ -9118,7 +9181,7 @@ class ViaLayerLoss(Loss):
     :param returnn.tf.network.TFNetwork network:
     :param ((str) -> LayerBase) get_layer: function to get or construct another layer
     """
-    for key in ["error_signal_layer", "align_layer"]:
+    for key in ["error_signal_layer", "align_layer", "loss_layer"]:
       if key in d:
         d[key] = get_layer(d[key])
 
@@ -9134,7 +9197,7 @@ class ViaLayerLoss(Loss):
       else:
         assert self.align_layer
         error_signal = self.output.placeholder - self.align_layer.output.copy_compatible_to(self.output).placeholder
-      if self.output.is_time_axis_dynamic():
+      if self.output.have_time_axis() and self.output.is_time_axis_dynamic():
         seq_mask_bc = self.output.get_sequence_mask_broadcast()
         error_signal = where_bc(seq_mask_bc, error_signal, 0.0)
       if self.loss_wrt_to_act_in:
